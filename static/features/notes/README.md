@@ -20,7 +20,7 @@ Saving is explicit through Save or Ctrl/Cmd+S. Both note modes use CodeMirror's
 native gutter, with one number per source line, including blank and wrapped lines.
 
 `TextEditorViews.register(id, factory)` attaches a filetype-owned presentation to
-the text host. Factories receive `(editor, retainedMode)` and return a controller
+the text host. Factories receive `(editor, retainedMode, context)` and return a controller
 with `mode`, `setMode(mode)`, and `dispose()`. This is a trusted editor adapter
 boundary: Tools receive only the controller and public session. The host disposes
 before swapping buffers and retains the per-file presentation mode. Presentations
@@ -31,6 +31,56 @@ and corresponding styles in `editor.css`; add formatting contributions to
 `notes.tools`. Markdown preview rendering is independent: `==…==` is a notes
 extension, not standard GitHub Markdown. Plain-text readers display the markers.
 The editor does not convert notes to HTML or a proprietary format.
+
+## Local images
+
+Use **Insert image** to choose an image already in the project. The picker shows
+supported image types from the note's own source root. Linked notes use their
+linked source folder. The image is inserted at the cursor or after selected text.
+The selection's text stays intact. Cancel leaves the note unchanged, and Undo
+removes the insertion in one step. The picker uses the filename as alt text and
+encodes spaces and punctuation in the relative destination. Literal backticks in
+the alt text become apostrophes so they do not look like inline code.
+
+Paste a clipboard image with Ctrl/Cmd+V in either formatted or Raw Markdown mode.
+The image is saved under the single `images/` folder at the project root, including
+for notes in linked source folders. The returned Markdown is inserted at the
+captured cursor or after selected text without replacing that text. The filename
+uses a generated ID; the alt text is `Pasted image`. Ordinary text paste remains
+CodeMirror's native behavior. Supported types come from the file-type registry;
+clipboard blobs without a useful filename use the extension for their registered MIME.
+
+Paste uses tracked CodeMirror bookmarks and processes rapid pastes in event order.
+Caret movement and text edits during upload retain the captured insertion point.
+Switching or closing a note clears bookmarks; an image that has already published
+is retained and its path is reported. Upload failures keep the note unchanged.
+Each insertion is one native undo step; Undo retains the image file. Notes still
+require explicit Save. The Files panel refreshes without resetting the editor.
+
+Use ordinary Markdown such as <code>![Diagram]&#40;figure.png&#41;</code> or
+<code>Before ![Diagram]&#40;figures/a%20b.png&#41; after</code> to display a local image in a formatted
+note. Paths start at the note's folder. `../` can reach a parent folder within the
+same project or linked source root. The default image formats are PNG, JPG and JPEG.
+The existing image route enforces its format, size and source-root permissions.
+Use Raw Markdown to edit a destination or alt text. Code examples and escaped image
+syntax stay literal. Remote, absolute and unsafe destinations stay literal too,
+except direct `/images/filename` references in linked notes. This narrow form
+addresses pasted assets in the project root without changing the linked source owner.
+
+Images fit the editor width and keep their aspect ratio, with a 480px height limit.
+Missing or unreadable images show `Image unavailable` with the alt text and path.
+Widgets replace only the on-screen syntax. Saving, selection and native undo use the
+original Markdown. Load and error events notify CodeMirror to remeasure the line.
+Repaints reuse image nodes whose references and positions stay the same.
+Mode switches and disposal remove their listeners and widgets.
+
+The host context supplies `file` and `imageURL(path)` to text presentations, using
+the same authorized resource capability as Markdown previews. The note view calls
+`MarkdownPreview.relativePath(file, resource)` and never issues its own requests or
+changes the source owner. Linked pasted images use the host's `projectImageURL(path)`
+capability after resolving and checking a direct child of `images/`. The host
+`uploadNoteImage(file)` owns authenticated upload and tree refresh, while the app
+supplies the existing file reader. Load `features/markdown/preview.js` before `editor.js`.
 
 
 ## Highlights and comments
@@ -160,6 +210,11 @@ appears in the API catalog and compares representative native edits against the
 Python implementation. Add both paths and parity cases when extending a toolbar.
 API ranges use Unicode code points, unlike native CodeMirror's UTF-16 indices.
 API calls edit saved files; the browser retains unsaved buffers and local history.
+`notes.insertImage` accepts a tree image `path` and optional `source_document`
+matching the note's source root. It inserts relative Markdown after the selection
+without replacing selected text. The API checks the visible tree address and
+registered image provider. Image byte, size and decoding checks run when the
+existing image route loads it.
 PDF quote search is available through `P/note-sources/locate`; explicit PDF links
 and optional comment storage use `notes.pdfSource`. See `/API.md` and `/llms.txt`.
 

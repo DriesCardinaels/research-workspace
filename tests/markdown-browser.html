@@ -6,6 +6,7 @@
 <script>
 FileTypes.registry.register({id:'markdown',label:'MD',extensions:['.md','.markdown'],kind:'text',capabilities:{text:true},toolbarAreas:['text.actions','markdown.tools'],open:()=>{}});
 FileTypes.registry.register({id:'text',label:'TXT',extensions:['.txt'],kind:'text',capabilities:{text:true},toolbarAreas:['text.actions','notes.tools'],open:()=>{}});
+FileTypes.registry.register({id:'png',label:'PNG',extensions:['.png'],kind:'image',capabilities:{image:true},toolbarAreas:[],open:()=>{}});
 </script>
 <script src="../static/vendor/codemirror/codemirror.min.js"></script><script src="../static/editors/source/save-queue.js"></script><script src="../static/text-editor.js"></script><script src="../static/vendor/marked/marked.min.js"></script><script src="../static/vendor/dompurify/purify.min.js"></script><script src="../static/features/markdown/preview.js"></script><script src="../static/features/markdown/tools.js"></script><script src="../static/panes.js"></script><script src="../static/features/notes/annotations.js"></script><script src="../static/features/notes/sources.js"></script><script src="../static/features/notes/pdf-preview.js"></script><script src="../static/features/notes/editor.js"></script><script src="../static/features/notes/tools.js"></script>
 <script src="../static/annotator.js"></script>
@@ -44,7 +45,7 @@ FileTypes.registry.register({id:'text',label:'TXT',extensions:['.txt'],kind:'tex
   assert(document.getElementById('header').contains(button('text.view.split'))&&!host.root.contains(button('text.view.split')),'Layout controls mount in the shared document header');
   assert(host.root.querySelector('.text-source-pane').contains(button('markdown.bold'))&&host.root.querySelector('.text-source-pane').contains(host.root.querySelector('[role=tablist]')),'Tabs and formatting belong to source pane');
   assert(host.root.querySelector('.text-preview-pane').contains(preview())&&host.root.querySelector('.ws-preview-header').textContent==='README preview','README occupies the right preview pane');
-  assert(host.root.style.height===''&&getComputedStyle(host.root).height==='100%','Editor fills its viewer height');
+  assert(host.root.style.height===''&&(getComputedStyle(host.root).height==='100%'||Math.abs(host.root.getBoundingClientRect().height-document.getElementById('host').clientHeight)<1),'Editor fills its viewer height');
   const divider=host.root.querySelector('[role=separator]');divider.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
   assert(divider.getAttribute('aria-valuenow')==='55','Keyboard resizes split panes');
   host.setSplitRatio(2);assert(divider.getAttribute('aria-valuenow')==='75','Split ratio stays confined');host.setSplitRatio(.5);
@@ -137,6 +138,46 @@ FileTypes.registry.register({id:'text',label:'TXT',extensions:['.txt'],kind:'tex
     assert([...content.querySelectorAll('.note-bold')].some(node=>node.classList.contains('note-italic')||node.querySelector('.note-italic')||node.closest('.note-italic')),'Native editor composes bold and italic styles');
   }
   const sourceHref='/api/projects/'+'a'.repeat(32)+'/documents/'+'b'.repeat(32)+'/original#page=12';
+  const imageSource='Before **![Diagram](figures/a%20b.png "Local image")** after\r\n![Missing](missing.png)\r\n`![Code](code.png)`\r\n```\r\n![Fenced](fenced.png)\r\n```\r\n![Remote](https://example.com/image.png)\r\n![Outside](../../outside.png)\r\n![Unsafe](javascript:alert(1))';
+  files.set('notes/nested.txt',{text:imageSource,sha:'images'});
+  const beforeImageDirty=host.unsaved;
+  await host.openFile('notes/nested.txt');
+  const noteImages=()=>[...cm.getWrapperElement().querySelectorAll('.note-image-widget img')];
+  let images=noteImages();
+  assert(images.length===2&&images[0].getAttribute('src')==='/api/projects/fixture/image-file?path=notes%2Ffigures%2Fa+b.png'&&images[0].alt==='Diagram'&&images[0].title==='Local image','Note images inside prose and emphasis resolve from the note folder');
+  assert(cm.getValue()===imageSource&&host.unsaved===beforeImageDirty,'Image decorations leave saved source and dirty state intact');
+  const imageDoc=cm.getDoc(),imageHistory=JSON.stringify(imageDoc.historySize()),imageSelection=JSON.stringify(imageDoc.listSelections());
+  images[0].dispatchEvent(new Event('load'));images[1].dispatchEvent(new Event('error'));
+  assert(images[1].hidden&&images[1].nextElementSibling.textContent==='Image unavailable: Missing (missing.png)'&&!images[1].nextElementSibling.hidden,'Missing images expose a literal, readable fallback');
+  assert(cm.getDoc()===imageDoc&&JSON.stringify(imageDoc.historySize())===imageHistory&&JSON.stringify(imageDoc.listSelections())===imageSelection,'Image load and failure preserve selection, document and undo history');
+  cm.replaceRange('!',{line:0,ch:cm.getLine(0).length});
+  assert(noteImages()[0]===images[0],'Editing surrounding text keeps an unchanged image node and avoids another download');
+  cm.undo();assert(cm.getValue()===imageSource,'Surrounding text edits retain native undo with image widgets');
+  button('notes.source').click();
+  assert(noteImages().length===0&&cm.getValue()===imageSource,'Raw Markdown reveals image syntax without changing text');
+  images[1].dispatchEvent(new Event('load'));
+  assert(images[1].hidden,'Disposed image listeners ignore late events after switching modes');
+  button('notes.source').click();assert(noteImages().length===2,'Formatted mode restores local images and leaves code and unsafe URLs literal');
+  const pickerImage={label:'figures / Plot [one] (#).PNG',entry:{name:'Plot [one] (#).PNG'},target:{path:'figures/Plot [one] (#).PNG',sourceDocument:null}};
+  projectFiles.push(pickerImage,{...pickerImage,label:'Linked image',target:{path:'figures/linked.png',sourceDocument:'d'.repeat(32)}});
+  cm.setValue('Chosen text tail');cm.setSelection({line:0,ch:0},{line:0,ch:6});
+  button('notes.insertImage').click();await new Promise(resolve=>setTimeout(resolve,0));
+  let imageDialog=document.querySelector('dialog[open]'),imagePicker=imageDialog.querySelector('[name=source]');
+  assert(imagePicker.options.length===1&&imagePicker.options[0].textContent===pickerImage.label,'Insert image filters unsupported files and images from another source root');
+  imageDialog.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await new Promise(resolve=>setTimeout(resolve,0));
+  assert(cm.getValue()==='Chosen ![Plot \\[one\\] (#).PNG](../figures/Plot%20%5Bone%5D%20%28%23%29.PNG) text tail'&&noteImages()[0].alt==='Plot [one] (#).PNG','Image picker inserts encoded relative Markdown after selected text');
+  cm.undo();assert(cm.getValue()==='Chosen text tail','Image insertion is one native undo step');
+  files.set('notes/linked.txt',{text:'![Parent](../figures/plot.png)',sha:'linked'});
+  await host.openFile('notes/linked.txt','d'.repeat(32));
+  assert(noteImages()[0].getAttribute('src')==='/api/projects/fixture/image-file?path=figures%2Fplot.png&source_document='+'d'.repeat(32),'Parent-relative images stay within the linked source owner');
+  cm.setCursor({line:0,ch:cm.getLine(0).length});button('notes.insertImage').click();await new Promise(resolve=>setTimeout(resolve,0));
+  imageDialog=document.querySelector('dialog[open]');imagePicker=imageDialog.querySelector('[name=source]');
+  assert(imagePicker.options.length===1&&imagePicker.options[0].textContent==='Linked image','Linked notes only pick images from their own source root');
+  imageDialog.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await new Promise(resolve=>setTimeout(resolve,0));
+  assert(cm.getValue().endsWith('![Plot \\[one\\] (#).PNG](../figures/linked.png)'),'Linked image insertion uses a relative destination within its owner');
+  cm.undo();projectFiles.splice(-2);
+  await host.openFile('notes.txt');
+  assert(noteImages().length===0,'Switching buffers removes image widgets');
   cm.setValue('Quote [Source p. 12]('+sourceHref+')');cm.refresh();
   const sourceLink=cm.getWrapperElement().querySelector('a.note-source-link');
   assert(sourceLink&&sourceLink.textContent==='Source p. 12'&&sourceLink.getAttribute('href')===sourceHref,'PDF source is a native keyboard-accessible link in the note');
@@ -153,7 +194,8 @@ FileTypes.registry.register({id:'text',label:'TXT',extensions:['.txt'],kind:'tex
   assert(button('text.view.edit').textContent==='Notes'&&button('text.view.preview').textContent==='PDF','Note/PDF layout controls describe their contents');
   assert(cm.getDoc()===nativeDoc&&cm.getValue()===nativeValue&&writes.length===beforeSideWrites,'Opening PDF context preserves buffer/history without saving');
   button('text.view.edit').click();assert(host.root.querySelector('.text-preview-pane').hidden,'Notes-only mode hides the source PDF');
-  await host.openFile('notes.txt');assert(sideDisposed===1&&!host.root.querySelector('.fixture-pdf'),'File switching disposes the owned source preview');
+  files.set('other.txt',{text:'Plain',sha:'other'});
+  await host.openFile('other.txt');assert(sideDisposed===1&&!host.root.querySelector('.fixture-pdf'),'File switching disposes the owned source preview');
 
   cm.setValue('Summary');cm.setCursor({line:0,ch:7});
   for(let index=0;index<projectFiles.length;index++){

@@ -1,4 +1,5 @@
 """Real HTTP note toolbar coverage, atomicity, confinement and recoverable revisions."""
+import base64
 import json
 from pathlib import Path
 import shutil
@@ -147,6 +148,118 @@ class NoteApiTests(unittest.TestCase):
         self.assertEqual(len(self.project.documents()), 1, 'Linking a raw PDF does not import it')
         self.edit(current, {'action': 'notes.fileSource', 'selection': {'quote': 'Summary'}, 'options': {'path': '../outside.txt'}}, status=404)
         self.assertEqual((self.folder / 'notes.txt').read_text(), current['text'])
+
+    def test_insert_image_relative_markdown_and_atomic_validation(self):
+        """@pre Nested note and project images. @post One reversible insert preserves selections.
+        @return None. @throws AssertionError: Unsafe paths, unsupported images or partial writes.
+        """
+        from test_image_json_files import PNG
+        (self.folder / 'notes').mkdir()
+        (self.folder / 'figures').mkdir()
+        (self.folder / 'notes/note.txt').write_bytes(b'Chosen text tail\r\n')
+        image = 'figures/Plot [one] (#).PNG'
+        (self.folder / image).write_bytes(PNG)
+        (self.folder / 'README.md').write_text('# Guide')
+        endpoint = '/api/projects/' + self.key + '/note-file/actions'
+        current = self.call('GET', '/api/projects/' + self.key + '/note-file?path=notes/note.txt')
+        command = {'action': 'notes.insertImage', 'selection': {'start': 0, 'end': 6}, 'options': {'path': image}}
+        body = {'path': 'notes/note.txt', 'sha': current['sha'], 'actions': [command]}
+        with patch.object(self.project, 'image_file', side_effect=AssertionError('Insertion must not read image bytes')):
+            preview = self.call('POST', endpoint, {**body, 'dry_run': True})
+            self.assertEqual((self.folder / 'notes/note.txt').read_bytes(), current['text'].encode())
+            inserted = self.call('POST', endpoint, body)
+        self.assertEqual(inserted['text'], r'Chosen ![Plot \[one\] (#).PNG](../figures/Plot%20%5Bone%5D%20%28%23%29.PNG) text tail' + '\r\n')
+        self.assertEqual(preview['text'], inserted['text'])
+        restored = self.call('POST', endpoint, {**body, 'sha': inserted['sha'], 'actions': [inserted['undo']]})
+        self.assertEqual(restored['text'], current['text'])
+        for options, status in [({'path': 'README.md'}, 400), ({'path': 'missing.png'}, 404),
+                                ({'path': '../outside.png'}, 404), ({'path': image, 'source_document': 'a' * 32}, 400),
+                                ({'path': image, 'source_document': None}, 400), ({'document': 'a' * 32}, 400)]:
+            self.call('POST', endpoint, {**body, 'actions': [{'action': 'notes.bold', 'selection': {'quote': 'Chosen'}},
+                       {**command, 'options': options}]}, status)
+        self.assertEqual((self.folder / 'notes/note.txt').read_bytes(), current['text'].encode())
+        self.assertEqual(self.project.documents(), [], 'Inserting an image creates no PDF records')
+
+    def test_pasted_images_share_project_directory_and_preserve_note(self):
+        """@pre Existing nested note. @post Clipboard bytes publish without saving text or overwriting.
+        @return None. @throws AssertionError: Validation, atomic publication or confinement regresses.
+        """
+        from test_image_json_files import PNG
+        (self.folder / 'notes').mkdir()
+        (self.folder / 'notes/note.txt').write_bytes(b'Keep\r\n')
+        endpoint = '/api/projects/' + self.key + '/note-file/images'
+        payload = {'path': 'notes/note.txt', 'name': 'clipboard.PNG', 'data': base64.b64encode(PNG).decode()}
+        first = self.call('POST', endpoint, payload, 201)
+        self.assertTrue(first['path'].startswith('images/pasted-'))
+        self.assertEqual(first['markdown'], '![Pasted image](../' + first['path'] + ')')
+        self.assertEqual((self.folder / first['path']).read_bytes(), PNG)
+        self.assertEqual((self.folder / 'notes/note.txt').read_bytes(), b'Keep\r\n')
+        second = self.call('POST', endpoint, payload, 201)
+        self.assertNotEqual(first['path'], second['path'])
+        for change in ({'data': '%%%INVALID'}, {'name': 'fake.jpg'}, {'name': 'fake.svg'},
+                       {'path': '../outside.txt'}, {'path': 'notes/missing.txt'}, {'unknown': True}):
+            self.call('POST', endpoint, {**payload, **change}, 404 if change.get('path') == 'notes/missing.txt' else 400)
+        self.assertEqual(len(list((self.folder / 'images').iterdir())), 2)
+        self.call('POST', endpoint, payload, 403, token=False)
+        self.call('POST', endpoint, {**payload,'path':'notes//note.txt'}, 400)
+        with patch('research_workbench.application.projects.os.link', side_effect=FileExistsError('concurrent file')):
+            self.call('POST', endpoint, payload, 409)
+        self.assertEqual((self.folder / first['path']).read_bytes(), PNG, 'No-replace collisions preserve prior bytes')
+        with patch('research_workbench.application.projects.os.link', side_effect=OSError('disk unavailable')):
+            self.call('POST', endpoint, payload, 500)
+        self.assertEqual(len(list((self.folder / 'images').iterdir())), 2, 'Failed staging leaves no partial image')
+        self.assertEqual(self.project.documents(), [])
+
+    def test_pasted_images_reject_unsafe_directory(self):
+        """@pre Unsafe image destination. @post No outside writes or note changes.
+        @return None. @throws AssertionError: Destination permissions regress.
+        """
+        from test_image_json_files import PNG
+        self.note('Keep')
+        endpoint = '/api/projects/' + self.key + '/note-file/images'
+        payload = {'path': 'notes.txt', 'name': 'image.png', 'data': base64.b64encode(PNG).decode()}
+        destination = self.folder / 'images'
+        destination.write_text('Keep file')
+        self.call('POST', endpoint, payload, 400)
+        self.assertEqual(destination.read_text(), 'Keep file')
+        destination.unlink()
+        outside = Path(self.temp.name) / 'outside-images'; outside.mkdir()
+        destination.symlink_to(outside, target_is_directory=True)
+        self.call('POST', endpoint, payload, 400)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_insert_image_keeps_linked_source_ownership(self):
+        """@pre Linked source note and image. @post Matching roots insert and cross-root requests fail.
+        @return None. @throws AssertionError: Root ownership or relative paths regress.
+        """
+        import test_standalone_latex as source_fixture
+        from test_image_json_files import PNG
+        from types import SimpleNamespace
+        source_root = Path(self.temp.name) / 'linked'
+        source_root.mkdir()
+        commit, _index = source_fixture.StandaloneLatexTests.git_source(SimpleNamespace(folder=source_root))
+        (source_root / 'figures').mkdir()
+        (source_root / 'figures/plot.png').write_bytes(PNG)
+        (source_root / 'notes.txt').write_text('Keep')
+        current = self.note('Keep')
+        managed = self.project.import_pdf('linked.pdf', sample_pdf())
+        self.project.drafts.link(managed, str(source_root), 'main.tex', commit)
+        document = managed['id']
+        command = {'action': 'notes.insertImage', 'selection': {'start': 4, 'end': 4},
+                   'options': {'path': 'figures/plot.png', 'source_document': document}}
+        body = {'path': 'notes.txt', 'source_document': document, 'sha': current['sha'], 'actions': [command]}
+        endpoint = '/api/projects/' + self.key + '/note-file/actions'
+        self.call('POST', endpoint, {**body, 'actions': [{**command, 'options': {'path': 'figures/plot.png'}}]}, 400)
+        self.edit(current, command, status=400)
+        result = self.call('POST', endpoint, body)
+        self.assertEqual(result['text'], 'Keep ![plot.png](figures/plot.png)')
+        pasted = self.call('POST', '/api/projects/' + self.key + '/note-file/images',
+                           {'path':'notes.txt','source_document':document,'name':'image.png','data':base64.b64encode(PNG).decode()}, 201)
+        self.assertEqual(pasted['markdown'], '![Pasted image](/' + pasted['path'] + ')')
+        self.assertEqual((self.folder / pasted['path']).read_bytes(), PNG)
+        self.assertFalse((source_root / 'images').exists(), 'Linked notes still paste into the project root')
+        self.assertEqual((source_root / 'notes.txt').read_text(), 'Keep ![plot.png](figures/plot.png)')
+        self.assertEqual(len(self.project.documents()), 1)
 
     def test_pdf_source_links_lookup_and_comments(self):
         """Pre: active PDF and note. Post: explicit/located pages and commented links work.

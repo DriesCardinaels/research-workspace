@@ -155,3 +155,17 @@ def load_registry(path):
 
 
 handlers = load_registry(Path(__file__).resolve().parents[2] / 'extensions' / 'filetypes.json')
+
+
+def image_bytes(name, raw, registry=None):
+    """Validate bytes using the registered image preview permissions.
+    @param name,raw,registry: Filename, exact bytes and optional registry override.
+    @pre Registry initialized. @post No mutation or IO.
+    @return str: Registered MIME. @throws ValueError: Unsupported, oversized or mismatched image.
+    Related: Project.image_file and clipboard image publication.
+    """
+    handler = (registry or handlers).resolve(name)
+    if (not handler or not handler.preview_mime or not isinstance(raw, bytes)
+            or len(raw) > 50 * 1024 * 1024 or not raw.startswith(handler.preview_signature)):
+        raise ValueError('Image content does not match a supported format or exceeds 50 MB.')
+    return handler.preview_mime

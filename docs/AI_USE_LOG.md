@@ -193,3 +193,51 @@ immediate preference controls.
 
 At the author's request, Codex GPT-6 removed the standalone interactive
 mockup and its README link. The provider survey remains available.
+
+## 2026-11-19 — Inline images in plain-text notes
+
+At the author's request, Codex using GPT-6 and a GPT-6.1 Sol worker added
+inline rendering of local Markdown image references in formatted `.txt` notes.
+Relative paths resolve from the note's folder through the existing image route,
+including notes in linked source folders. The formatted view displays missing
+images as text and stores the original Markdown reference.
+
+AI-only verification in the built-in browser used a disposable Workbench
+project with a generated PNG. It checked actual image loading, sizing in a
+narrow note pane, missing files, literal code and the Raw Markdown toggle.
+Automated checks exercised image token offsets, buffer and history preservation,
+widget reuse, path handling and cleanup on file and mode changes.
+The browser regression fixture passed in the built-in browser. The standard
+runner passed 222 Python tests and 52 JavaScript scripts, plus documentation,
+architecture and bundled dependency checks.
+
+## 2026-11-19 — Insert image picker for plain-text notes
+
+At the author's request, Codex using GPT-6 and a GPT-6.1 Sol worker added an
+Insert image toolbar action and its HTTP counterpart. The picker lists
+supported images in the current note's source root and inserts a relative
+Markdown reference at the cursor or after selected text.
+
+AI-only built-in browser verification used a disposable project. It covered
+a filename with spaces, parentheses and a number sign, an image in a sibling
+folder, formatted rendering, Raw Markdown, Cancel and native undo. The
+browser regression fixture also checked filtering and linked source roots.
+The standard runner passed 224 Python tests and 52 JavaScript scripts, plus
+documentation, architecture and bundled dependency checks.
+
+## 2026-11-19 — Paste images into plain-text notes
+
+At the author's request, Codex using GPT-6 and a GPT-6.1 Sol worker added
+clipboard image paste to Workbench's plain-text notes. Pasted images are
+published without overwriting files in a single project-root `images/`
+directory. Workbench inserts an image reference in the original note buffer
+at the captured cursor. The user saves the note through the regular editor.
+
+AI-only verification in the built-in browser used a generated PNG and two
+disposable notes. It covered Cmd+V, cursor placement in a nested note, exact
+image bytes in the project-root directory, viewing the saved note after
+reloading, ordinary text paste and one-step undo. Automated checks also
+covered linked source roots, repeated pastes, unsafe or invalid inputs and
+file changes during upload.
+The standard runner passed 226 Python tests and 52 JavaScript scripts, plus
+documentation, architecture and bundled dependency checks.

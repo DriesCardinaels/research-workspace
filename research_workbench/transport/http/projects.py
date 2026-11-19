@@ -303,6 +303,9 @@ class ProjectRoutes:
         if len(parts) == 3 and parts[:2] == ['api', 'projects'] and self.__method == 'DELETE':
             return (200, app.remove_project(parts[2]))
         project = self.project(parts)
+        if len(parts) == 5 and parts[3:] == ['note-file', 'images'] and self.__method == 'POST':
+            from research_workbench.application.note_files import NoteFiles
+            return 201, NoteFiles(project, parts[2]).paste_image(json.loads(raw))
         if len(parts) == 5 and parts[3:] == ['note-file', 'actions'] and self.__method == 'POST':
             from research_workbench.application.note_files import NoteFiles
             return 200, NoteFiles(project, parts[2]).actions(json.loads(raw))

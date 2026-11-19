@@ -29,6 +29,22 @@
     return '[' + label.replace(/[\r\n]/g,' ').replace(/[\\[\]]/g,'\\$&') + '](' + href + ')';
   }
 
+  /** Serialize a same-root image as ordinary relative Markdown.
+   * @param {string} file Current note path. @param {string} path Selected tree image path.
+   * @param {string} label Image filename used as alt text.
+   * @pre Caller has checked image capability and matching source owner.
+   * @post No IO or edits. @return {string} Markdown with encoded destination segments.
+   * @throws {TypeError} Unsafe root-relative paths. Related: notes.insertImage.
+   */
+  function imageLink(file, path, label) {
+    const valid = value => typeof value === 'string' && !/[\\\x00-\x1f]/.test(value) && value.split('/').every(part=>part && !part.startsWith('.'));
+    if (!valid(file) || !valid(path)) throw new TypeError('Choose an image within this note’s source root.');
+    const folder = file.split('/').slice(0,-1), target = path.split('/');
+    while (folder.length && target.length && folder[0] === target[0]) { folder.shift(); target.shift(); }
+    const relative = [...folder.map(()=>'..'),...target].map(part=>encodeURIComponent(part).replace(/[!'()*]/g,char=>'%'+char.charCodeAt(0).toString(16).toUpperCase())).join('/');
+    return '![' + label.replace(/[\r\n]/g,' ').replace(/`/g,"'").replace(/[\\[\]]/g,'\\$&') + '](' + relative + ')';
+  }
+
   /** Decode a local PDF location. @pre Untrusted Markdown destination.
    * @post No navigation or mutation. @throws {void} Invalid destinations return null.
    */
@@ -205,5 +221,5 @@
     }
     body.append(document.createTextNode(text.slice(offset)));
   }
-  window.NoteSources = Object.freeze({parse,parseProjectFile,projectFileLink,normalize,locate,anchor,preview,renderComment,location,plain,references,recolorLine});
+  window.NoteSources = Object.freeze({parse,parseProjectFile,projectFileLink,imageLink,normalize,locate,anchor,preview,renderComment,location,plain,references,recolorLine});
 })();

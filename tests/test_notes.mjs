@@ -67,6 +67,19 @@ assert(NoteEditor.describeLine('A quoted passage [Source]('+coloredSource+')').r
 
 assert(!NoteEditor.describeLine('`[Source p. 12]('+pdfHref+')`').ranges.some(range=>range.href),'inline code never activates source links');
 assert(!NoteEditor.describeLine('[unsafe](javascript:alert(1))').ranges.some(range=>range.href),'arbitrary links cannot open PDF context');
+const imageLine='Before **![A diagram](figures/a%20b.png "Details")** after';
+const imageRange=NoteEditor.describeLine(imageLine).ranges.find(range=>range.className==='note-image');
+assert.equal(imageLine.slice(imageRange.from,imageRange.to),'![A diagram](figures/a%20b.png "Details")','image token offsets preserve surrounding prose and emphasis');
+assert.equal(imageRange.image,'figures/a%20b.png');assert.equal(imageRange.label,'A diagram');assert.equal(imageRange.title,'Details');
+for(const literal of ['`![Example](figure.png)`','\\![Example](figure.png)'])assert(!NoteEditor.describeLine(literal).ranges.some(range=>range.image),'code and escaped images stay literal');
+const imageCases=[['notes/nested.txt','figures/Plot [one] (#).PNG','Plot [one] (#).PNG'],['notes.txt','odd !\'()*`name`.jpg','odd !\'()*`name`.jpg'],['a/b/note.txt','a/b/sub/image.jpeg','image.jpeg']];
+const pythonImages=JSON.parse(execFileSync('python3',['-c','import json,sys;from research_workbench.domain.note_tools import image_link;print(json.dumps([image_link(*case) for case in json.load(sys.stdin)]))'],{cwd:new URL('../',import.meta.url),encoding:'utf8',input:JSON.stringify(imageCases)}));
+for(let index=0;index<imageCases.length;index++){
+ const link=context.window.NoteSources.imageLink(...imageCases[index]);assert.equal(link,pythonImages[index],'JS/Python image Markdown parity');
+ assert(NoteEditor.describeLine(link).ranges.some(range=>range.image),'generated image Markdown parses without treating its label as code');
+ const result=execFileSync('python3',['-c','import json,sys;from research_workbench.domain.note_tools import apply_action;print(apply_action("Keep tail",{"action":"notes.insertImage","selection":{"start":0,"end":4},"options":{"path":"image.png"}},sys.argv[1]))',link],{cwd:new URL('../',import.meta.url),encoding:'utf8'}).trimEnd();
+ assert.equal(result,'Keep '+link+' tail','API preserves selected text and inserts after it');
+}
 assert.equal(NoteEditor.describeLine('- [x] Done').className,'note-list');
 assert.equal(NoteEditor.describeLine('==Marked== **Bold** `==literal==`').ranges.length,3);
 assert.equal(NoteEditor.describeLine('\\==literal==').ranges.length,0,'escaped markers remain literal');
@@ -186,7 +199,46 @@ for (const [source,expected] of [['1. First','1. First\r\n2. '],['- [x] Done','-
  doc.setValue(source);doc.setCursor(0,source.length);options.extraKeys.Enter(editor);
  assert.equal(doc.getValue(),expected);
 }
-view.dispose();assert.equal(marks.size,0);assert.equal(lines.size,0);assert.equal(events.size,0);
+// Native image paste captures a tracked cursor, leaves selected text and ordinary paste alone.
+view.dispose();
+const pngProvider={capabilities:{image:true},mime:'image/png',extensions:['.png']};
+context.window.FileTypes = {registry:{resolve:name=>name.endsWith('.png') ? pngProvider : null,list:()=>[pngProvider]}};
+context.File = class {constructor(parts,name,options){this.name=name;this.type=options.type;this.size=parts[0].size;}};
+const uploads=[], failures=[], pending=[];
+const pasteView=TextEditorViews.get('text')(editor,'source',{
+ uploadNoteImage:image=>new Promise((resolve,reject)=>{uploads.push(image.name);pending.push({resolve,reject});}),
+ run:async command=>{try{await command();}catch(error){failures.push(error.message);}},
+});
+const paste = (name='image.png',type='image/png') => {
+ let prevented=false;
+ events.get('paste')(editor,{clipboardData:{items:[{kind:'file',type,getAsFile:()=>({name,type,size:4})}]},preventDefault(){prevented=true;}});
+ return prevented;
+};
+const flushPaste=async()=>{for(let index=0;index<10;index++)await Promise.resolve();};
+doc.setValue('Selected tail');doc.clearHistory();doc.setSelection({line:0,ch:0},{line:0,ch:8});
+assert.equal(paste(),true);await flushPaste();
+doc.setCursor(0,0); // Caret motion during IO must not relocate the captured insertion.
+pending.shift().resolve({path:'images/first.png',markdown:'![Pasted image](images/first.png)'});await flushPaste();
+assert.equal(doc.getValue(),'Selected ![Pasted image](images/first.png) tail');
+doc.undo();assert.equal(doc.getValue(),'Selected tail','one undo removes the image markup only');
+doc.setCursor(0,8);paste();paste();await flushPaste();
+pending.shift().resolve({path:'images/one.png',markdown:'![One](images/one.png)'});await flushPaste();
+pending.shift().resolve({path:'images/two.png',markdown:'![Two](images/two.png)'});await flushPaste();
+assert.equal(doc.getValue(),'Selected ![One](images/one.png) ![Two](images/two.png) tail','rapid pastes preserve order at tracked bookmarks');
+doc.setCursor(0,0);
+let fallbackPrevented=false;
+events.get('paste')(editor,{clipboardData:{files:[{name:'clipboard',type:'image/png',size:4}]},preventDefault(){fallbackPrevented=true;}});
+await flushPaste();assert(fallbackPrevented);assert.equal(uploads.at(-1),'clipboard.png','unnamed blobs use the registered MIME extension');
+pending.shift().resolve({path:'images/fallback.png',markdown:'![Fallback](images/fallback.png)'});await flushPaste();
+let ordinary=false;
+events.get('paste')(editor,{clipboardData:{items:[{kind:'string',type:'text/plain'}]},preventDefault(){ordinary=true;}});
+assert.equal(ordinary,false,'text paste retains native CodeMirror handling');
+const unchanged=doc.getValue();paste('unsupported.gif','image/gif');await flushPaste();assert.equal(doc.getValue(),unchanged);assert.match(failures.pop(),/supported/);
+paste();await flushPaste();pending.shift().reject(new Error('Upload failed'));await flushPaste();assert.equal(doc.getValue(),unchanged);assert.equal(failures.pop(),'Upload failed');
+paste();await flushPaste();pasteView.dispose();pending.shift().resolve({path:'images/retained.png',markdown:'![Retained](images/retained.png)'});await flushPaste();
+assert.equal(doc.getValue(),unchanged,'late uploads cannot edit a closed note');assert.match(failures.pop(),/retained.*images\/retained.png/i);
+assert.equal(events.size,0,'paste listener is disposed with the view');
+assert.equal(marks.size,0);assert.equal(lines.size,0);assert.equal(events.size,0);
 assert.equal(options.lineNumbers,true);assert.equal(options.extraKeys.Tab,'indentMore');assert(!classes.has('notes-editor'));
 await session.save();assert.equal(session.unsaved,false);
 console.log('PASS: note formatting, native undo/CRLF, syntax visibility, fences, list continuation, literal saves and view disposal');

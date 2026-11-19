@@ -131,6 +131,12 @@ Source action IDs (same behavior as the toolbar):
 
 POST P/note-file/actions has the same transaction/selection/snapshot conventions.
 GET P/note-file?path=notes.txt returns text,sha,comments,highlights and source ranges.
+POST P/note-file/images accepts path, optional source_document, image name and base64 data.
+It validates a supported image up to 50 MB, publishes it without replacement in the
+single project-root images/ directory and returns name,path,type,markdown (201).
+It does not edit/save note text. Linked notes use /images/filename Markdown to reach
+the project asset. Browser paste preserves selected text, native undo and explicit saving.
+
 GET /api/note-tools describes every option, alias and color. Note action IDs:
 - notes.bold, italic, strike, code, quotation (prefix each with notes.).
 - notes.title, heading, subheading, paragraph, bullet, number, task, quote.
@@ -139,6 +145,11 @@ GET /api/note-tools describes every option, alias and color. Note action IDs:
 - notes.comment with options.comment; notes.comment.edit with comment_id/comment;
   notes.comment.remove with comment_id. Read current IDs; edits change their identity.
 - notes.comments and notes.source return source/annotation metadata without edits.
+- notes.insertImage with options.path from GET P/tree and optional source_document
+  matching the note's source root. Only registered image providers are accepted.
+  Inserts relative Markdown at the cursor or after selected text. Filename alt text
+  preserves punctuation except backticks, which become apostrophes. Destination
+  spaces and punctuation are percent-encoded. The image route validates bytes on load.
 - notes.pdfSource with options.document, page, optional comment. GET P/note-sources
   lists PDFs for quote links. For whole files use notes.fileSource with options.path
   and optional source_document, or options.document for a managed PDF. Read

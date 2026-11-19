@@ -236,13 +236,27 @@
       const pairedPdf = this.#preview?.id === 'note-pdf' && this.#preview.rebind ? this.#preview : null;
       if (!pairedPdf) this.#preview?.dispose(); this.#preview = null;
       this.#active = entry; entry.session.attach(this.#editor);
-      this.#writingView = window.TextEditorViews?.get(provider.id)?.(this.#editor, entry.writingMode, this.#context());
-      this.#preview = pairedPdf || window.TextPreviews.get(provider.id)?.({
-        file, openFile: path => this.#run(() => this.openFile(path, sourceDocument)), imageURL: path => {
+      const resources = {
+        file, linkedNote: !!sourceDocument,
+        uploadNoteImage: async image => {
+          const read = this.#capabilities().readClipboardImage;
+          if (!read) throw new Error('Clipboard image reading is unavailable.');
+          const data = await read(image);
+          if (this.#destroyed || this.#active !== entry) throw new Error('The note closed before the image was saved.');
+          const result = await this.#api(this.#base + '/note-file/images', {method:'POST',body:JSON.stringify({path:file,source_document:sourceDocument,name:image.name,data})});
+          // Refresh failure must not hide a published asset from the note insertion.
+          try { await this.#capabilities().refreshProjectFiles?.(); }
+          catch (error) { this.#message('Image saved as ' + result.path + '. File list refresh failed: ' + error.message,true); }
+          return result;
+        },
+        projectImageURL: path => this.#base + '/image-file?' + new URLSearchParams({path}),
+        openFile: path => this.#run(() => this.openFile(path, sourceDocument)), imageURL: path => {
           const query = new URLSearchParams({ path }); if (sourceDocument) query.set('source_document', sourceDocument);
           return this.#base + '/image-file?' + query;
         },
-      });
+      };
+      this.#writingView = window.TextEditorViews?.get(provider.id)?.(this.#editor, entry.writingMode, {...this.#context(),...resources});
+      this.#preview = pairedPdf || window.TextPreviews.get(provider.id)?.(resources);
       pairedPdf?.rebind(this.#context());
       if (this.#preview) this.#previewPane.append(this.#preview.element);
       this.#previewTitle.textContent = this.#preview?.label || 'Document preview';
@@ -287,7 +301,7 @@
     /** Supply narrow capabilities to Tools. @param {void} none. @pre Active file.
      * @post No mutation. @return {object} Current session and recovery interface. @throws {void} None.
      */
-    #context() { return { ...this.#capabilities(), workspaceControlsPdf:!!this.#capabilities().listProjectSources, session: this.#active?.session, writingView: this.#writingView, message: (text, error = false) => this.#message(text, error), unsaved: this.unsaved, saveAll: () => this.saveAll(), fileType: this.#active?.provider.id, keyTarget: this.root, view: 'source', previewMode: this.#content.dataset.view, setPreviewMode: mode => this.setPreviewMode(mode), openSidePreview:(id,factory,target) => this.openSidePreview(id,factory,target), run: command => this.#run(command) }; }
+    #context() { return { ...this.#capabilities(), workspaceControlsPdf:!!this.#capabilities().listProjectSources, session: this.#active?.session, file: this.file, sourceDocument: this.sourceDocument, writingView: this.#writingView, message: (text, error = false) => this.#message(text, error), unsaved: this.unsaved, saveAll: () => this.saveAll(), fileType: this.#active?.provider.id, keyTarget: this.root, view: 'source', previewMode: this.#content.dataset.view, setPreviewMode: mode => this.setPreviewMode(mode), openSidePreview:(id,factory,target) => this.openSidePreview(id,factory,target), run: command => this.#run(command) }; }
     /** Report whether the current buffer can host a project PDF beside it.
      * @pre Text workspace exists. @post No editor changes. @throws {void} None.
      */

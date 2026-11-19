@@ -123,6 +123,31 @@
         }}));
     },
   });
+  registry.contribute('notes.tools', {id:'notes.insertImage',label:'Insert image',icon:'mdImage',
+    enabled:context => !!context.listProjectSources && !!context.writingView,
+    /** Pick an image in the note's source root and insert after its captured selection.
+     * @param {object} context Current note, owner and project catalog capabilities.
+     * @pre Active note with a catalog. @post One native undo step, with selected text preserved.
+     * @return {Promise<void>} Picker opened or disposed view ignored.
+     * @throws {Error} Missing images, catalog failure or stale insertion. No source writes.
+     */
+    execute:async context => {
+      const {writingView} = context, insert = writingView.captureFileLinkInsertion();
+      const sources = (await context.listProjectSources()).filter(source=>source.target.path &&
+        (source.target.sourceDocument || null) === (context.sourceDocument || null) &&
+        window.FileTypes.registry.resolve(source.target.path)?.capabilities.image);
+      if (writingView.disposed) return;
+      if (!sources.length) throw new Error('No supported images in this note’s source root. Add a PNG or JPEG image to that folder or its subfolders.');
+      open(context,window.EditorPanes.form({title:'Insert image',submitLabel:'Insert image',
+        fields:[{name:'source',label:'Project image',options:sources.map((source,index)=>({value:String(index),label:source.label}))}],
+        onSubmit:({source}) => {
+          const file = sources[Number(source)];
+          if (!file) throw new Error('Choose a project image.');
+          insert(window.NoteSources.imageLink(context.file,file.target.path,file.entry.name));
+          context.run(()=>{});
+        }}));
+    },
+  });
   registry.contribute('notes.tools', {id:'notes.pdfSource',label:'Link quote to PDF page',icon:'notePdfSource',
     enabled:context => !!context.listProjectSources && !!context.session?.getSelection().trim(),
     /** Attach a verified source page, optionally inside a comment, to the selected quote.

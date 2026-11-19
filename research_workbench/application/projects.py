@@ -16,7 +16,7 @@ from research_workbench.infrastructure.filesystem.latex_artifacts import LatexAr
 from research_workbench.application.review import merge_annotations
 from research_workbench.domain.errors import ConflictError
 from research_workbench.domain.pdf import MAX_PDF, valid_pdf
-from research_workbench.extensions.filetypes import handlers as file_handlers
+from research_workbench.extensions.filetypes import handlers as file_handlers, image_bytes
 from research_workbench.infrastructure.filesystem.storage import atomic_existing as atomic, json_bytes
 from research_workbench.infrastructure.filesystem.project_storage import metadata_directory
 
@@ -125,9 +125,7 @@ class Project:
             raise ValueError('Image previews must be at most 50 MB.')
         with path.open('rb') as source:
             raw = source.read(limit + 1)
-        if len(raw) > limit or not raw.startswith(handler.preview_signature):
-            raise ValueError('Image content does not match its format or exceeds 50 MB.')
-        return raw, handler.preview_mime
+        return raw, image_bytes(rel, raw, file_handlers)
 
     def text_file(self, rel, source_document=None, update=None):
         """Read or conflict-check and save an independently editable text file.

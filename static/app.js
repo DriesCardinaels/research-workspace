@@ -657,6 +657,8 @@ async function openTextTreeFile(item,entry,owner,createSession=options=>new Text
       const request=++sourceRequest;
       return openNoteProjectSource(item,target,showPdf,() => request===sourceRequest&&isActive());
     },
+    readClipboardImage:readImportFile,
+    refreshProjectFiles:async() => { if(project?.id===item.id) await refreshTree(); },
     pdfSourceColors:colors,
   }),onFile:()=>{
     if(textView!==candidate)return;

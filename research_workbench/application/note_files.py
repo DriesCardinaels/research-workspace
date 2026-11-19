@@ -1,14 +1,18 @@
 """SHA-checked note toolbar transactions, backed by the existing confined text-file owner."""
+import base64
+import binascii
 import hashlib
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unicodedata
+import uuid
 from urllib.parse import urlencode
 
 from research_workbench.domain.errors import ConflictError
-from research_workbench.domain.note_tools import annotations, apply_action, source_location
+from research_workbench.domain.note_tools import annotations, apply_action, image_link, source_location
+from research_workbench.extensions.filetypes import handlers, image_bytes
 
 
 class NoteFiles:
@@ -32,6 +36,40 @@ class NoteFiles:
         snapshot = self.project.text_file(path, source_document)
         return {**snapshot, **annotations(snapshot['text']), 'offset_encoding': 'unicode-code-points',
                 'format': 'workbench-note-markdown'}
+
+    def paste_image(self, data):
+        """Publish a clipboard asset in the project's single images directory.
+        @param data: Exact note address, image name and base64 data; optional linked owner.
+        @pre Authenticated request and application lock held.
+        @post One complete image is added without overwrites; note/history remain unchanged.
+        @return dict: Project-relative path and Markdown for the addressed note.
+        @throws ValueError,FileNotFoundError,OSError: Invalid note/image, unsafe directory or failed IO.
+        Related: Project.import_file owns atomic no-replace publication.
+        """
+        if (not isinstance(data, dict) or set(data) - {'path', 'source_document', 'name', 'data'}
+                or not {'path', 'name', 'data'} <= set(data)
+                or not isinstance(data['name'], str) or not isinstance(data['data'], str)
+                or len(data['data']) > ((50 * 1024 * 1024 + 2) // 3) * 4):
+            raise ValueError('Send a note path, image name and base64 image data, at most 50 MB.')
+        self.read(data['path'], data.get('source_document'))
+        try:
+            raw = base64.b64decode(data['data'], validate=True)
+        except (ValueError, binascii.Error) as error:
+            raise ValueError('Image data must be valid base64.') from error
+        image_bytes(data['name'], raw)
+        name = 'pasted-' + uuid.uuid4().hex + Path(data['name']).suffix.lower()
+        # Validate all returned markup before publication, including unusual note paths.
+        markdown = image_link('note.txt' if data.get('source_document') else data['path'], 'images/' + name, 'Pasted image')
+        if data.get('source_document'):
+            markdown = markdown.replace('](images/', '](/images/', 1)
+        directory = self.project.root / 'images'
+        if directory.is_symlink():
+            raise ValueError('The project images directory cannot be a symbolic link.')
+        if directory.exists() and not directory.is_dir():
+            raise ValueError('The project images path must be a directory. Rename the existing file first.')
+        directory.mkdir(exist_ok=True)
+        imported = self.project.import_file(name, raw, parent='images')
+        return {**imported, 'markdown': markdown}
 
     def actions(self, data):
         """Validate and publish an entire action batch once. Pre: app lock held.
@@ -65,6 +103,10 @@ class NoteFiles:
                 if tree is None:
                     tree = self.project.tree()['children']
                 link = self._file_link(tree, command.get('options'))
+            if isinstance(command, dict) and command.get('action') == 'notes.insertImage':
+                if tree is None:
+                    tree = self.project.tree()['children']
+                link = self._image_link(tree, command.get('options'), data['path'], data.get('source_document'))
             text = apply_action(text, command, link)
             if '\0' in text or len(text.encode('utf-8')) > 10 * 1024 * 1024:
                 raise ValueError('Notes must be UTF-8 text without binary data, at most 10 MB.')
@@ -77,11 +119,43 @@ class NoteFiles:
                 **annotations(text), 'undo': {'action': 'text.undo', 'options': {'text': before['text']}},
                 'redo': {'action': 'text.redo', 'options': {'text': text}}}
 
+    def _image_link(self, tree, options, note_path, note_owner):
+        """Resolve a visible image in the note's own authorized source root.
+        @param tree: Current project leaves. @param options: Image path and optional source_document.
+        @param note_path,note_owner: Current note address.
+        @pre Application lock held. @post No files or library records change.
+        @return str: Relative image Markdown. @throws ValueError,FileNotFoundError:
+        Invalid target, different root or unsupported image. Image byte checks stay with image-file.
+        """
+        if (not isinstance(options, dict) or set(options) not in ({'path'}, {'path', 'source_document'})
+                or not all(isinstance(value, str) and value for value in options.values())
+                or options.get('source_document') != note_owner):
+            raise ValueError('Choose an image in the same source root as this note.')
+        entry = self._find_tree_file(tree, options)
+        handler = handlers.resolve(options['path'])
+        if not handler or not handler.preview_mime:
+            raise ValueError('Choose a supported project image.')
+        return image_link(note_path, options['path'], entry['name'])
+
     def _file_link(self, tree, options):
         """Resolve and serialize exactly one visible project tree file.
-        Pre: authorized tree snapshot. Post: emits Markdown without importing any PDF.
-        Raises ValueError or FileNotFoundError for malformed or missing addresses.
-        Related: browser NoteSources.projectFileLink.
+        @param tree,options: Authorized tree snapshot and exact target.
+        @pre Application lock held. @post Emits Markdown without importing any PDF.
+        @return str: File link. @throws ValueError,FileNotFoundError: Malformed or missing target.
+        Related: browser NoteSources.projectFileLink and _find_tree_file.
+        """
+        entry = self._find_tree_file(tree, options)
+        label = entry['name'].replace('\r', ' ').replace('\n', ' ').replace('\\', '\\\\').replace('[', '\\[').replace(']', '\\]')
+        address = {key: options[key] for key in ('document', 'path', 'source_document') if key in options}
+        query = urlencode(address, safe='*').replace('~', '%7E')
+        return f'[{label}](#project-file?{query})'
+
+    def _find_tree_file(self, tree, options):
+        """Find one exact visible leaf while retaining linked-source ownership.
+        @param tree,options: Authorized tree snapshot and path/source_document or document target.
+        @pre Application lock held. @post No mutations or IO. @return dict: Matching leaf.
+        @throws ValueError,FileNotFoundError: Malformed or missing target.
+        Related: image and project-file insertion.
         """
         if (not isinstance(options, dict) or set(options) not in ({'document'}, {'path'}, {'path', 'source_document'})
                 or not all(isinstance(value, str) and value for value in options.values())):
@@ -99,10 +173,7 @@ class NoteFiles:
                 matches = (entry['kind'] == 'file' and entry.get('path') == options['path']
                            and owner == options.get('source_document'))
             if matches:
-                label = entry['name'].replace('\r', ' ').replace('\n', ' ').replace('\\', '\\\\').replace('[', '\\[').replace(']', '\\]')
-                address = {key: options[key] for key in ('document', 'path', 'source_document') if key in options}
-                query = urlencode(address, safe='*').replace('~', '%7E')
-                return f'[{label}](#project-file?{query})'
+                return entry
         raise FileNotFoundError('Project file not found in the current tree.')
 
     def _pdf_url(self, document):

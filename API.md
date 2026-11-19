@@ -299,6 +299,7 @@ updated annotations. Read `/api/note-tools` for its full schema and action alias
 | `notes.comment.edit`, `notes.comment.remove` | Current `comment_id`; edit requires `comment`. IDs change after edits; reread. |
 | `notes.pdfSource` | Active `document` ID, positive physical PDF `page`, optional `comment`, `color` and verbatim PDF `match` passage. |
 | `notes.fileSource` | `path` and optional `source_document`, or managed PDF `document` from `GET P/tree`. |
+| `notes.insertImage` | Image `path` from `GET P/tree`, with optional `source_document` matching the note's source root. Inserts relative Markdown at the cursor or after selected text. |
 | `notes.sourceColor` | Required palette name or `#RRGGBB` `color`; recolors source links on the selected lines, including comments. |
 | `notes.comments`, `notes.source` | None; return metadata/source without browser view changes. |
 | `text.save`, `text.undo`, `text.redo` | Complete `text` snapshot (save may omit text). |
@@ -551,6 +552,7 @@ selection, dialogs, view preferences, or native undo history.
 | GET | `/api/note-tools` | Machine-readable action catalog, request schema, per-action option schemas, default palette, and workflow semantics |
 | GET | `/api/projects/{id}/note-file?path=reading.txt` | `{file,text,sha,comments,highlights,offset_encoding,format}` |
 | POST | `/api/projects/{id}/note-file/actions` | Apply or preview an atomic batch of toolbar actions |
+| POST | `/api/projects/{id}/note-file/images` | Publish a pasted image under the project root and return note Markdown |
 | GET | `/api/projects/{id}/note-sources` | Active PDF document IDs/URLs and automatic quote lookup availability |
 | POST | `/api/projects/{id}/note-sources/locate` | Find every physical PDF page containing a quote |
 
@@ -559,6 +561,21 @@ limits. Files must already exist; create them through `POST P/entries` with
 `{"kind":"file","name":"reading.txt"}`. `source_document` is optional on note
 reads and action requests to address an authorized linked source root. Other file
 extensions continue to use their existing editor APIs.
+
+`POST P/note-file/images` accepts `{"path":"notes/reading.txt","name":"image.png",
+"data":"<base64 bytes>"}` with optional `source_document` for a linked note.
+It validates an existing `.txt` note and the registered image extension, signature
+and 50 MB limit, then publishes exact bytes without overwriting existing files.
+Every pasted asset goes into the single `images/` directory at the project root,
+including images pasted into linked notes. Symlink destinations are rejected.
+The 201 response contains `name`, `path`, `type` and `markdown`, for example
+`![Pasted image](../images/pasted-UUID.png)`. Linked notes receive the narrow
+project-root form `![Pasted image](/images/pasted-UUID.png)`; the note renderer
+loads that direct child through the project image route without `source_document`.
+No note text, SHA, review records or versions change. The browser inserts returned
+markup into its unsaved buffer as one native undo step and retains explicit saving.
+Removing markup or undoing the paste retains the saved image. If navigation occurs
+during upload, the browser reports the retained image path without editing another note.
 
 Read the note first. Then submit its exact `sha`, a relative `path`, and 1–100
 actions. Each action uses a catalog ID, optional `selection`, and `options`:
@@ -612,6 +629,7 @@ proposed SHA. A concurrent edit will still conflict.
 | `notes.comment.remove` | Required `comment_id`; removes metadata, preserving note text. |
 | `notes.pdfSource` | Selection and required `document` (active PDF ID), `page` (positive physical PDF page); optional `comment` stores the link in a comment. |
 | `notes.fileSource` | Selection and a target from `GET P/tree`. Use `{path}` for a project file, `{path,source_document}` under a linked source root, or `{document}` for a managed PDF. A collapsed selection inserts at the cursor. Other selections insert after the selected text. |
+| `notes.insertImage` | Selection and required image `path` from `GET P/tree`. Include `source_document` for linked roots. The image and note must have the same source owner. Inserts ordinary relative image Markdown at a collapsed cursor or after selected text. The filename supplies alt text. Spaces and punctuation in the destination are percent-encoded. |
 | `notes.source` | Return raw Markdown and annotation metadata without an edit. No browser view change. |
 | `text.save` | Optional `text` for a full snapshot replacement; omit to acknowledge the current saved text. |
 | `text.undo`, `text.redo` | Required `text` snapshot. Prefer the exact `undo` or `redo` action returned by an earlier API response. |
@@ -619,6 +637,14 @@ proposed SHA. A concurrent edit will still conflict.
 Hanging indents are a presentation of list markers, not extra spaces/newlines in
 saved source. The API returns those same markers. Color selection is explicit per
 API action; it does not change the open browser's next-highlight preference.
+
+`notes.insertImage` checks the visible tree target and the registered image
+provider without reading image bytes. The image route retains its existing
+confinement, signature and size checks. For a note at `notes/summary.txt`, choosing
+`figures/Plot (#1).png` inserts
+<code>![Plot (#1).png]&#40;../figures/Plot%20%28%231%29.png&#41;</code>.
+Selected text remains intact. Use the normal returned undo snapshot to reverse the
+edit. Backticks in filename-derived alt text become apostrophes.
 
 Colors accept any six-digit `#RRGGBB` value or one of these pastel defaults:
 

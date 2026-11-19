@@ -66,6 +66,21 @@ No browser state or native history crosses this boundary. Validate through
 `tests/test_api_notes.py`; `tests/test_notes.mjs` guards toolbar coverage and
 cross-language content parity.
 
+`notes.insertImage` resolves an exact visible tree leaf in the note's source root
+and checks the registered image provider before inserting relative Markdown.
+It uses the same tree lookup as project-file links. Insertion does not read image
+bytes. The existing image route checks file confinement, signature and size when
+the editor loads the image. Batches still publish one SHA-checked note edit.
+
+`NoteFiles.paste_image` validates the addressed `.txt` note and clipboard bytes
+using the shared registered image validator. It computes Markdown before writing,
+then publishes through `Project.import_file` into the single project-root `images/`
+directory. Generated names and atomic no-replace publication preserve existing
+assets. Linked notes receive a narrow `/images/filename` reference. This operation
+never saves note text or changes review records; browser insertion and undo stay
+with the native text session. Tests cover unsafe directories, failed publication,
+byte preservation, nested and linked note paths.
+
 `source_actions.SourceActions` runs the browser's pure Markdown, LaTeX, BibTeX and
 JSON commands through the optional Node adapter outside the application lock.
 It snapshots confined source/SHA, computes the entire batch, then rechecks session,

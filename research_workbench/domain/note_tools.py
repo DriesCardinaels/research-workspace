@@ -25,7 +25,7 @@ def catalog():
         'notes.highlight': ['mode', 'color'], 'notes.highlightColor': ['color'],
         'notes.comment': ['comment'], 'notes.comment.edit': ['comment_id', 'comment'],
         'notes.comment.remove': ['comment_id'], 'notes.pdfSource': ['document', 'page', 'comment', 'color', 'match', 'kind'],
-        'notes.fileSource': ['path', 'source_document', 'document'], 'notes.sourceColor': ['color'],
+        'notes.fileSource': ['path', 'source_document', 'document'], 'notes.insertImage': ['path', 'source_document'], 'notes.sourceColor': ['color'],
         'notes.comments': [], 'notes.source': [], 'text.save': ['text'], 'text.undo': ['text'], 'text.redo': ['text'],
     }
     option_types = {'mode': {'enum': ['toggle', 'apply', 'remove']},
@@ -40,7 +40,7 @@ def catalog():
                     'page': {'type': 'integer', 'minimum': 1, 'maximum': 9007199254740991}}
     required = {'notes.highlightColor': ['color'], 'notes.comment': ['comment'],
                 'notes.comment.edit': ['comment_id', 'comment'], 'notes.comment.remove': ['comment_id'],
-                'notes.pdfSource': ['document', 'page'], 'notes.sourceColor': ['color'], 'text.undo': ['text'], 'text.redo': ['text']}
+                'notes.pdfSource': ['document', 'page'], 'notes.insertImage': ['path'], 'notes.sourceColor': ['color'], 'text.undo': ['text'], 'text.redo': ['text']}
     return {'version': 1, 'file_extensions': ['.txt'], 'offset_encoding': 'unicode-code-points',
             'endpoint': '/api/projects/{id}/note-file/actions',
             'read_endpoint': '/api/projects/{id}/note-file?path=notes.txt',
@@ -64,7 +64,7 @@ def catalog():
                          'options_schema': {'type': 'object', 'additionalProperties': False,
                                             'required': required.get(key, []),
                                             'properties': {field: option_types[field].copy() for field in fields}},
-                         'requires_selection': key in INLINE or key in BLOCK or key in ('notes.highlight', 'notes.highlightColor', 'notes.comment', 'notes.pdfSource', 'notes.fileSource', 'notes.sourceColor'),
+                         'requires_selection': key in INLINE or key in BLOCK or key in ('notes.highlight', 'notes.highlightColor', 'notes.comment', 'notes.pdfSource', 'notes.fileSource', 'notes.insertImage', 'notes.sourceColor'),
                          'effect': 'read' if key in ('notes.source', 'notes.comments') else 'restore_snapshot' if key in ('text.undo', 'text.redo') else 'edit',
                          'aliases': [alias for alias, target in ALIASES.items() if target == key]}
                         for key, fields in option_fields.items()],
@@ -74,7 +74,29 @@ def catalog():
                 'source': 'Returns raw source and annotation metadata; does not switch an open browser view.',
                 'highlightColor': 'Apply/recolor the selection. palette names or #RRGGBB accepted; default yellow.',
                 'pdfSource': 'Use an active document ID and a physical PDF page. Locate an unknown page with the lookup endpoint first.',
-                'fileSource': 'Choose a file from GET /api/projects/{id}/tree. Use path and optional source_document, or document for a managed PDF. A collapsed range inserts at the cursor. Other ranges insert after the selection.'}}
+                'fileSource': 'Choose a file from GET /api/projects/{id}/tree. Use path and optional source_document, or document for a managed PDF. A collapsed range inserts at the cursor. Other ranges insert after the selection.',
+                'insertImage': 'Choose a supported image path from GET /api/projects/{id}/tree in the same source root as the note. Include source_document for linked roots. Inserts relative Markdown at the cursor or after selected text.'}}
+
+
+def image_link(file, path, label):
+    """Serialize a same-root image as relative Markdown.
+    @param file,path: Valid root-relative note and image paths. @param label: Filename alt text.
+    @pre Caller validates image provider, source ownership and file access.
+    @post No IO or mutations. @return str: Markdown with percent-encoded destination segments.
+    @throws ValueError: Unsafe paths. Related: browser NoteSources.imageLink.
+    """
+    for value in (file, path):
+        if (not isinstance(value, str) or re.search(r'[\\\x00-\x1f]', value)
+                or any(not part or part.startswith('.') for part in value.split('/'))):
+            raise ValueError('Choose an image within this note’s source root.')
+    folder, target = file.split('/')[:-1], path.split('/')
+    shared = 0
+    while shared < min(len(folder), len(target)) and folder[shared] == target[shared]:
+        shared += 1
+    relative = ['..'] * (len(folder) - shared) + target[shared:]
+    destination = '/'.join(quote(part, safe='~.-_') for part in relative)
+    label = label.replace('\r', ' ').replace('\n', ' ').replace('`', "'").replace('\\', '\\\\').replace('[', '\\[').replace(']', '\\]')
+    return f'![{label}]({destination})'
 
 
 def selection(text, target):
@@ -398,7 +420,7 @@ def apply_action(text, command, source_link=None):
         replacement = ''.join(parts)
     elif action == 'notes.comment':
         replacement = annotate(selected, options.get('comment'))
-    elif action == 'notes.fileSource':
+    elif action in ('notes.fileSource', 'notes.insertImage'):
         if not source_link:
             raise ValueError('Choose a project file.')
         before = ' ' if end and not text[end - 1].isspace() else ''
