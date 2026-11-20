@@ -203,7 +203,7 @@
   let closeActiveMenu;
   const samePosition = (a,b) => a.line === b.line && a.ch === b.ch;
   class Controller {
-    #editor; #service; #file; #marks = []; #timer; #disposed = false; #states = [{}]; #latexLines; #unsubscribe; #change; #swap; #viewport; #preference; #contextmenu; #keydown; #closeMenu;
+    #editor; #service; #file; #marks = []; #timer; #disposed = false; #states = [{}]; #latexLines; #unsubscribe; #change; #swap; #viewport; #preference; #contextmenu; #keydown; #closeMenu; #menuValid; #deferredPaint = false;
     /** Attach spelling to a host-owned CodeMirror without owning its buffer/history.
      * @pre File callback returns the current source identity. @post Only visible prose is decorated.
      * @throws {Error} Editor failure.
@@ -250,8 +250,9 @@
       menu.setAttribute('aria-label','Spelling suggestions for ' + word);
       const close = (focus = false) => {
         abort.abort(); for (const button of buttons) window.EditorTools.Tool.unbind(button);
-        menu.remove(); this.#closeMenu = null;
+        menu.remove(); this.#closeMenu = null; this.#menuValid = null;
         if (closeActiveMenu === close) closeActiveMenu = null;
+        if (this.#deferredPaint) { this.#deferredPaint = false; this.#schedule(); }
         if (focus && !this.#disposed) cm.focus();
       };
       this.#closeMenu = close; closeActiveMenu = close;
@@ -261,6 +262,7 @@
           && !cm.getOption('readOnly') && this.#marks.includes(mark) && current
           && samePosition(current.from,from) && samePosition(current.to,to) && doc.getRange(from,to) === word;
       };
+      this.#menuValid = validTarget;
       for (const suggestion of suggestions) {
         const button = document.createElement('button'); button.type = 'button'; button.textContent = suggestion;
         button.setAttribute('role','menuitem');
@@ -287,9 +289,15 @@
       menu.style.left = Math.max(4,Math.min(anchor.left,window.innerWidth-menu.offsetWidth-8)) + 'px';
       menu.style.top = Math.max(4,Math.min(anchor.bottom,window.innerHeight-menu.offsetHeight-8)) + 'px';
       const options = {signal:abort.signal};
+      // Keep browser focus changes from dismissing the menu before its click fires.
+      const retainFocus = e => {
+        if (e.button === 0 && e.pointerType !== 'touch' && buttons.some(button => button.contains(e.target))) e.preventDefault();
+      };
+      menu.addEventListener('pointerdown',retainFocus,options);
+      menu.addEventListener('mousedown',retainFocus,options);
       document.addEventListener('pointerdown',e => { if (!menu.contains(e.target)) close(); },options);
       document.addEventListener('contextmenu',() => close(),{...options,capture:true});
-      document.addEventListener('scroll',() => close(),{...options,capture:true});
+      document.addEventListener('scroll',e => { if (!menu.contains(e.target)) close(); },{...options,capture:true});
       window.addEventListener('blur',() => close(),options);
       window.addEventListener('resize',() => close(),options);
       menu.addEventListener('focusout',e => { if (!menu.contains(e.relatedTarget)) close(); },options);
@@ -306,6 +314,9 @@
     #schedule() { clearTimeout(this.#timer); if (!this.#disposed) this.#timer = setTimeout(() => this.#paint(),250); }
     #paint() {
       if (this.#disposed) return;
+      // A viewport notification can follow focusing the menu. Keep its bound target
+      // alive until dismissal, then catch up with the latest visible source.
+      if (this.#closeMenu && this.#menuValid?.()) { this.#deferredPaint = true; return; }
       const kind = this.#kind(), cm = this.#editor, service = this.#service;
       this.#clear();
       if (!kind || service.language === 'off') return;

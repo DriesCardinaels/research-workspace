@@ -194,6 +194,16 @@ immediate preference controls.
 At the author's request, Codex GPT-6 removed the standalone interactive
 mockup and its README link. The provider survey remains available.
 
+## 2026-11-20 — Spelling suggestion clicks
+
+Codex using GPT-6 and a GPT-6.1 Sol worker fixed premature dismissal of the
+spelling menu. A controller test reproduced a click being lost after a
+viewport refresh, and a disposable browser project reproduced dismissal when
+scrolling within a long suggestion list. The fix keeps a valid suggestion
+available until selection or dismissal and retains the existing source guards.
+AI-only browser checks covered a click after scrolling, single-step undo,
+Markdown pointer selection and LaTeX keyboard selection.
+
 ## 2026-11-19 — Inline images in plain-text notes
 
 At the author's request, Codex using GPT-6 and a GPT-6.1 Sol worker added
