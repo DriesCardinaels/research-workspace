@@ -11,12 +11,19 @@ feature implementation; adapt dependencies behind the editor/rendering interface
 | `pdf-lib/` | Not established by this analysis | `pdf-lib/LICENSE.md`; verify upstream version before updating |
 | `marked/` | 15.0.12 | `marked/LICENSE.md`; release distribution from cdnjs/cdnjs, upstream markedjs/marked v15.0.12 |
 | `dompurify/` | 3.4.18 | `dompurify/LICENSE`; upstream cure53/DOMPurify tag 3.4.18 |
+| `mermaid/` | 11.12.0 | `mermaid/LICENSE`; standalone bundle from [Quarto CLI v1.11.9](https://github.com/quarto-dev/quarto-cli/releases/tag/v1.11.9), with its bundled dependency notices |
 | `spelling/` | nspell 2.1.5; is-buffer 2.0.5; dictionary-en 4.0.0; dictionary-en-gb 3.0.0; dictionary-nl 2.0.0 | `spelling/LICENSE.*` and each dictionary's `license`; upstream wooorm/nspell, feross/is-buffer and wooorm/dictionaries npm releases |
 
 Marked supplies a full GFM parser instead of a partial regular-expression renderer.
 DOMPurify sanitizes parsed README HTML before it is inserted into the live app.
 Both dependencies are bundled for offline preview; implementation lives in
 `features/markdown/preview.js`, outside upstream artifacts.
+
+Mermaid provides offline syntax parsing and diagram layout. Workbench runs it
+inside an opaque-origin iframe with a restrictive content policy and sanitizes
+the resulting SVG with the separately bundled DOMPurify. The bundled Mermaid
+release has a known nonterminating Gantt layout, so the preview rejects Gantt
+before layout. The implementation lives in `features/diagrams/`.
 
 nspell checks against the selected dictionary locally. Browser spell-check
 language selection depends on the browser and its installed dictionaries.

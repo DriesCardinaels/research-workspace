@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import http_fixture
 from file_handlers import FileHandler, FileHandlerRegistry
+from research_workbench.transport.http.server import Handler
 
 
 class ProjectEntryTests(unittest.TestCase):
@@ -43,6 +44,42 @@ class ProjectEntryTests(unittest.TestCase):
         with patch('research_workbench.application.projects.file_handlers', registry):
             self.create('file', 'new.custom')
         self.assertEqual((self.folder / 'new.custom').read_text(), 'template')
+
+    def test_mermaid_creation_and_revision_safe_text_editing(self):
+        """@pre Empty project. @post A diagram opens and saves through the text routes.
+        @return None. @throws AssertionError: Creation, catalog or round-trip regression.
+        """
+        self.create('file', 'workflow.mmd')
+        self.create('file', 'other.MERMAID')
+        base = '/api/projects/' + self.key + '/text-file'
+        path = 'workflow.mmd'
+        status, body = self.request('GET', base + '?path=' + path)
+        self.assertEqual(status, 200)
+        initial = json.loads(body)
+        self.assertIn('flowchart LR', initial['text'])
+        self.assertIn('%% workbench-background: paper', initial['text'])
+        self.assertIn('flowchart LR', (self.folder / 'other.MERMAID').read_text())
+        edited = initial['text'].replace('background: paper', 'background: black') + '    finish --> archive\n'
+        status, body = self.request('PUT', base, {'path': path, 'text': edited, 'sha': initial['sha']})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((self.folder / path).read_text(), edited)
+        status, body = self.request('PUT', base, {'path': path, 'text': 'stale', 'sha': initial['sha']})
+        self.assertEqual(status, 409, body)
+        self.assertEqual((self.folder / path).read_text(), edited)
+
+    def test_mermaid_renderer_allows_same_origin_framing(self):
+        """@pre Local app. @post Renderer allows only same-origin framing.
+        @return None. @throws AssertionError: Framing policy or renderer route regression.
+        """
+        for path, expected in (('/', 'DENY'), ('/static/features/diagrams/renderer.html', 'SAMEORIGIN')):
+            with patch.object(Handler, 'send_header', autospec=True, side_effect=Handler.send_header) as header:
+                status, body = self.request('GET', path)
+                self.assertEqual(status, 200)
+                self.assertTrue(any(
+                    call.args[1:] == ('X-Frame-Options', expected) for call in header.call_args_list
+                ))
+                if expected == 'SAMEORIGIN':
+                    self.assertIn(b"Content-Security-Policy", body)
 
     def test_collisions_and_failed_publication_preserve_existing_data(self):
         """@pre Existing data. @post Conflicts and disk failure never overwrite or leave staging files.

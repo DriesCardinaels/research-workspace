@@ -273,6 +273,16 @@
         "spelling/nl/index.dic": "be192fdc36efd39dde0fb9a5a113143e0a906782e81ed68a74a710edced378d0",
         "spelling/nl/license": "fd9e95c360245eab3c388885062820754785faa4123964994cfdecb950b71948"
       }
+    },
+    {
+      "name": "mermaid",
+      "version": "11.12.0",
+      "licenseFile": "mermaid/LICENSE",
+      "provenance": "Unmodified standalone bundle shipped with quarto-dev/quarto-cli v1.11.9. The embedded npm package metadata identifies Mermaid 11.12.0. The bundle retains its embedded dependency notices.",
+      "files": {
+        "mermaid/LICENSE": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
+        "mermaid/mermaid.min.js": "07e37dfa97b337ccc85365d57eddf99b9706f09db3b59b260d0333b23b343c4b"
+      }
     }
   ]
 }

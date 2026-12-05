@@ -38,6 +38,11 @@ mode; syntax mode implementation remains authored JavaScript.
 | `permissions.preview_mime`, `preview_signature` | Required image MIME and hexadecimal byte signature |
 | `mime` | Image presentation MIME, required to match the backend declaration |
 
+Set `capabilities.projectPdfPairing` to `true` for a text provider that should host
+a project PDF beside its editor. The same flag controls automatic pairing, sidebar
+PDF routing, and whether a tab can reuse another note's PDF pane. Built-in `.txt`
+notes opt in. Mermaid and Markdown supply their own previews.
+
 A new image format using the existing image host needs metadata plus explicit
 signature/MIME policy. A new editing model needs an authored adapter and an entry
 in `static/filetype-adapters.js`; the registry validates all required adapter keys

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mermaid preview</title>
+  <link rel="stylesheet" href="preview.css">
+  <script defer src="../../vendor/mermaid/mermaid.min.js"></script>
+  <script defer src="../../vendor/dompurify/purify.min.js"></script>
+  <script defer src="renderer.js"></script>
+</head>
+<body class="diagram-frame" data-background="paper">
+  <p id="diagram-status" role="status">Loading diagram…</p>
+  <main id="diagram" aria-label="Rendered diagram"></main>
+</body>
+</html>
