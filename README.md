@@ -88,6 +88,13 @@ Annotations save automatically. PDF exports are separate from editable review da
 A suggested removal marks text; it does not redact the original PDF. Source saves
 check revisions to avoid silently overwriting external edits.
 
+Create a flowchart under **Files → New file → Mermaid (.mmd)**, then open
+it from the file list. The editor shows Mermaid source alongside a live preview.
+Use **Add node**, **Add arrow**, and **Add web link** to edit a flowchart without
+writing its syntax. **Background** switches between grid paper, white, and black.
+Save to keep the background with the diagram. Existing `.mmd` and `.mermaid`
+files open in the same editor, and rendering works offline.
+
 Local `projects/`, settings and OpenAlex credentials are excluded from this
 repository. Opening a project does not publish its files. Optional metadata checks
 and remote Git operations use the network.

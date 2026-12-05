@@ -74,7 +74,7 @@ Keep these behaviors; adapt their implementations incrementally.
   edits that index directly, while `Drafts` calls back into Project operations.
 - `toolbar.js` defines PDF actions, source controls and tab actions in the same
   closure as registry infrastructure. Some tools receive the entire owner.
-- `index.html` explicitly orders classic scripts. `workspace.js` reads `DraftMatch`
+- `static/modules.json` explicitly orders classic scripts. `workspace.js` reads `DraftMatch`
   at load time; contributions depend on globally installed registries. Adding a
   script still requires an intentional loader change.
 - Browser registration in `FileTypes` does not register backend permission in

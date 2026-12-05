@@ -1,7 +1,7 @@
 # Browser implementation and extension guide
 
-This directory contains the active browser application. `index.html` loads classic
-scripts in a deliberate order; there is no npm build step. Bundled dependencies
+This directory contains the active browser application. The server renders the classic scripts from
+[modules.json](modules.json) into the browser shell in manifest order. Bundled dependencies
 are described in [vendor/README.md](vendor/README.md). Concrete built-in Tool contributions now live in [features/](features/README.md).
 See [implementation status](../docs/MIGRATION_STATUS.md) for remaining extractions.
 
@@ -35,6 +35,7 @@ interfaces:
     label: 'Inline code',
     info: 'Wrap the selection in backticks',
     icon: 'code',
+    content: { fileTypes: ['markdown'] },
     available: ({ session }) => typeof session?.replaceSelection === 'function',
     enabled: ({ session }) => !!session,
     /** Wrap the current selection as one native edit.
@@ -51,9 +52,11 @@ interfaces:
 
 Load the script after `toolbar.js` and before `app.js` starts mounting hosts.
 Use the existing `markdown.tools` area to avoid changing a renderer. Current areas
-include `workspace.actions`, `workspace.build`, `workspace.source`, `workspace.tabs`,
+include `workspace.actions`, `workspace.build`, `workspace.source`, `workspace.files`, `workspace.tabs`,
 `latex.tools`, `bibtex.tools`, `pdf.marks`, `pdf.actions`, `text.actions`,
 `markdown.tools` and `image.view`. Check the host before assuming an area is mounted.
+Use `workspace.files` for explorer and tab menu commands that apply to the same
+[file action target](features/tabs/README.md).
 
 Every definition needs an ID, nonblank label and `execute(context)`. Use a registered
 icon, or `showText: true` for a text control. `info` defaults to the label. Define
@@ -78,6 +81,17 @@ Use [source-export.js](source-export.js) as a real action example and
 commands can use `EditorTools.sourceCommands.register`; inspect `latex-table.js`
 and the existing commands in `workspace.js` for their owner capability contract.
 Do not read private editor state or bypass the host's save operation.
+
+For reusable content actions, declare `content.fileTypes` with provider IDs and
+add `requiresSelection`, `options`, or `requiredOptions` when the defaults do not
+fit. A contribution in a module already loaded by the source worker uses its
+same `execute` operation with snapshot-backed session capabilities. For a dialog
+or a source editor, supply `content.edit(text, from, to, options, resolved)` and
+reuse that pure transformation from the UI. Offsets passed to JavaScript are
+UTF-16. The HTTP boundary resolves Unicode code points and authorizes any project
+resources before invoking the action. `content.notes: true` selects the note API
+for actions on plain-text notes. Keep controls such as pinning and PDF zoom in
+browser-only definitions.
 
 ## Add a file type
 

@@ -9,6 +9,7 @@ interfaces; only the status document claims implementation.
 | Area | Implementation guide |
 | --- | --- |
 | User behavior and detailed extension examples | [User guide](USER_GUIDE.md) |
+| Architecture audit, improvement checklist, and public API contracts | [Engineering audit tracker](engineering-audit/README.md) |
 | GitHub Actions and repository automation | [Automation guide](../.github/AUTOMATION.md) |
 | Python package and module ownership | [research_workbench/README.md](../research_workbench/README.md) |
 | Shared file-type metadata | [extensions/README.md](../extensions/README.md) |

@@ -39,7 +39,7 @@ python3 research_workbench.py --project ~/Documents/MyPDFProject --port 8767 --n
 2. Select the destination folder and click **Import files**, use **Import Files…** in that folder's actions, or drop files onto its row. PDFs and other files are copied directly there with their original names, without an extra folder. Existing filenames are rejected rather than overwritten. Imports support files up to 200 MB; PDFs are validated. Opening a PDF creates its review history while keeping it in its imported location.
 3. Select a document. Use **Highlight** to select text, **Remove text** (shortcut R) to strike through selected words, **Replace text** (shortcut T) to strike through a selection and enter its replacement as a comment, **Pen** to draw, **Eraser** to remove marks, and **Undo** to undo additions/removals. Click a highlight or strikethrough to add or edit comments. You can also choose **Remove text** or **Replace text** from the menu after selecting text. For a replacement, type the new wording and click **Save replacement** (or Cmd/Ctrl+Enter); it is saved as a “Replacement:” comment and exported as a PDF note alongside the strikethrough. Strikethrough marks a suggested deletion; it does not erase or redact the underlying PDF text. Use the zoom controls or **Fit**. The page box next to the zoom controls shows the current page and the page count (“3 / 12”); type a page number and press Enter to go there. The same box is in the LaTeX workspace PDF.
 4. Editable highlights, strikethroughs, comments, and strokes save automatically in `.research-workbench/`. Wait for **Annotations saved** before closing the browser. Document and project switching wait for pending saves; failed saves keep the current document open.
-5. Click **Save PDF** (or Cmd/Ctrl+S) to write an annotated copy to `annotated/`. **Open saved PDF** opens that export. Changes made afterward require another **Save PDF**; the library labels outdated exports.
+5. Click **Save PDF** (or Cmd/Ctrl+S) to write an annotated copy to `annotated/`. Opening a paper shows its current export automatically. If review edits are newer, Workbench displays those edits. **Open saved PDF** opens the exported file directly. Changes made afterward require another **Save PDF**; the library labels outdated exports.
 6. **Copy all** in the toolbar copies every mark and its comments in reading order (page, then top to bottom), with the PDF's location and instructions for an AI assistant: address every comment, check it against the evidence, ask when a comment is unclear (or ask for the thinking behind it), and change nothing else. This works for any PDF; no LaTeX source is needed.
 7. Reopen the same project folder and select a document to continue editing. The editor loads the untouched original plus editable annotation data, so marks do not accumulate on every export.
 8. When files change on disk outside this tab (another tab, a script, an agent editing the LaTeX source), click **Reload from disk** (↻, next to the theme toggle). It saves pending marks, re-reads `library.json`, annotations, the linked source files and the draft PDF, and keeps the project, folder filter, open paper, view, zoom and scroll position. If a newer version of the open paper appeared, it opens that version. Source tabs with unsaved edits are flagged instead of overwritten.
@@ -57,11 +57,10 @@ Project layout:
 ```
 chosen-project/
   originals/          # untouched PDFs imported before versioning
-  annotated/          # exports created before versioning
+  annotated/          # saved review PDFs, named after the paper
   versions/
     <version-id>/
       original.pdf    # untouched original for this version
-      annotated.pdf   # optional export for this version
   .research-workbench/        # folders, history, index backups, and per-version editable notes
 ```
 
@@ -530,8 +529,8 @@ from file_handlers import FileHandler, handlers
 handlers.register(FileHandler('notes', ('.notes',), editable=True))
 ```
 
-Load provider modules before the relevant editor mounts (the explicit script list
-in `static/index.html` is the composition root). Backend modules register before
+Load provider modules before the relevant editor mounts (the ordered manifest
+in `static/modules.json` is the composition root). Backend modules register before
 serving requests. New filetypes require no navigation, renderer or existing-provider
 changes. Custom editor providers can call `context.openSession(factory)` instead;
 the factory receives authenticated `api`, project `base`, `message` and `onFile`.
@@ -653,7 +652,7 @@ entry when applicable.
 `static/bibtex-sorting.js` provides the pure `BibtexSorting.sort(text)` and
 `BibtexSorting.edit(text, from, to)` interfaces and independently contributes
 `bibliography.sort-entries` to `bibtex.tools`. Its only integration change is the
-script entry in `static/index.html`; existing tools, the registry, toolbar host,
+script entry in `static/modules.json`; existing tools, the registry, toolbar host,
 filetype provider, formatter and editor implementations are unchanged. No libraries
 were added; integration uses the existing CodeMirror 5.65.16 history.
 
@@ -822,7 +821,7 @@ notes, READMEs, and other files in the current project, including linked source
 folders. The picker reads the current project tree each time it opens.
 
 From a `.txt` note, choosing a PDF opens it beside the note. Choose a different
-PDF to switch the side pane. Workspace browsing leaves the note text untouched.
+PDF to switch the side pane. In **Both** view, use the PDF review toolbar to highlight passages, add comments, or draw while the note stays open. Review edits save automatically to the active PDF revision. Archived revisions open read-only.
 Other supported files open in Workbench. On macOS, files without an editor
 open their location in Finder.
 

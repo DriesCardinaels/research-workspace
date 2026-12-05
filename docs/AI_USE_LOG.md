@@ -251,3 +251,16 @@ covered linked source roots, repeated pastes, unsafe or invalid inputs and
 file changes during upload.
 The standard runner passed 226 Python tests and 52 JavaScript scripts, plus
 documentation, architecture and bundled dependency checks.
+
+## 2026-11-23 — Engineering audit tracker
+
+Codex (GPT-6) recorded the architecture and extensibility findings as an
+engineering checklist, including the public function contract standard. This
+documentation change did not modify runtime behavior.
+
+## 2026-11-24 — Book PDF preview compatibility
+
+Codex (GPT-6) reproduced the preview error using a file-type catalog from
+before the PDF pairing flag was added. The browser now supplies the original
+plain-text note default when that flag is absent. A regression fixture covers
+restoring a book source link and preserving explicit opt-outs.

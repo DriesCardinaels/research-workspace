@@ -88,7 +88,8 @@ source/note action catalogs and explicit browser-state boundaries. Also availabl
 GET /api/source-tools and GET /api/note-tools. Discover action IDs rather than
 guessing them. Named source actions require Node.js 18+ on the server PATH; they
 run bundled browser algorithms without npm packages. Check available before use.
-Core HTTP/raw-text/note functionality still uses Python's standard library only.
+Installed shared note actions also use the browser definitions with Node.js.
+Built-in note actions and raw text routes remain available without Node.js.
 
 ### Execute toolbar content actions
 
@@ -126,6 +127,8 @@ Source action IDs (same behavior as the toolbar):
 - json.validate: validates without changing number spellings, duplicate keys or
   whitespace. The whole-file BibTeX/JSON actions need no selection.
 - text.save, text.undo, text.redo with options:{text:<complete source snapshot>}.
+  The file-type catalog controls eligibility. These actions support editable types
+  including .txt, .mmd and .mermaid, and are available without Node.js.
   Submit a returned undo/redo action with the CURRENT SHA to reverse an API edit.
   API snapshots do not access the browser's undo history or unsaved buffers.
 

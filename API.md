@@ -235,10 +235,10 @@ This is an outbound push interface, not automatic bidirectional Overleaf sync.
 browser-only controls. `GET /api/source-tools` discovers exact source action IDs,
 extensions, selection requirements, options and runtime availability.
 `GET /api/note-tools` returns the note action request schema, options and palette.
-These reads use the existing local host/origin guard. Source actions require
-Node.js 18+ on PATH; no npm packages are installed. Browser algorithms are reused
-directly (bundled Marked 15.0.12 for heading parsing); raw-text/note APIs retain
-their Python standard-library implementation.
+These reads use the existing local host/origin guard. Registered source transformations
+require Node.js 18+ on PATH. The worker reuses browser action definitions and bundled
+Marked 15.0.12 for heading parsing. Built-in note actions, raw text reads, and
+snapshot saves remain available without Node.js.
 
 `POST P/source-file/actions` accepts exactly `path`, `sha`, `actions`, optional
 `source_document` and boolean `dry_run` (default false). Existing files only.
@@ -264,7 +264,7 @@ occurrence. Each command uses preceding command output. No partial save occurs.
 | `.tex` | `source.table` | Optional `rows` (1–100), `columns` (1–30), `alignment` (one l/c/r per column), `caption`, `label`. Selected cells are tab/newline separated; dimensions must match. Literal text is escaped; labels require captions. |
 | `.bib` | `source.format-file`, `bibliography.sort-entries` | None, no selection. Formatter compacts whitespace/removes abstracts; sorting preserves attached comments, macros and crossref anchors. |
 | `.json` | `json.validate` | None, no selection. Syntax validation only; no parse/stringify save, numeric rounding or duplicate-key removal. |
-| Editable source | `text.save`, `text.undo`, `text.redo` | Required `{text}` complete source snapshot. |
+| Editable file types in `/api/file-types`, including `.txt`, `.mmd`, and `.mermaid` | `text.save`, `text.undo`, `text.redo` | Required `{text}` complete source snapshot. |
 
 Read with `GET P/text-file?path=...` first and send its SHA verbatim. For linked
 `.tex`/`.bib`, read `GET D/draft/file?path=...` and include the active document ID
@@ -289,6 +289,9 @@ An API write never reads or overwrites an unsaved browser buffer.
 `POST P/note-file/actions` accepts the same transaction fields and selection forms
 as source actions, but requires `.txt`. It returns the transaction response plus
 updated annotations. Read `/api/note-tools` for its full schema and action aliases.
+With Node.js available, the catalog includes installed shared note actions and the
+endpoint uses the same transformations as the browser. The Python fallback supports
+the built-in note actions when the worker is unavailable.
 
 | Actions | Options |
 | --- | --- |
@@ -410,7 +413,7 @@ restart cannot silently register it again.
 
 ## Standalone LaTeX compilation
 
-`POST /api/projects/{id}/latex/compile` accepts exactly `{path: "main.tex"}` and
+`POST /api/projects/{id}/latex/compile` accepts `{path: "main.tex"}` with an optional boolean `link` and
 requires the existing write token and origin checks. Save buffers through
 `text-file` before calling it. Main-file selection follows a relative
 `% !TeX root = ...` directive, the selected document's `\documentclass`, or the
@@ -423,6 +426,8 @@ the previous PDF. Success adds `{document, linked, file, preview}`. The first
 success imports a separate paper and records its source identity; rebuilds reuse
 that paper and publish its latest draft without creating versions. A Git HEAD
 automatically links the existing review workspace; no Git commit is created.
+Set `link: false` to publish the standalone PDF while keeping the source editable,
+even if the project has a Git baseline.
 Without a Git baseline, source remains editable and `preview` supplies the latest
 PDF through `GET /api/projects/{id}/documents/{document}/source-preview`. Its
 `source-preview-annotations` companion returns an empty annotation collection so
@@ -490,6 +495,11 @@ JSON uses the existing `text-file` GET/PUT routes, UTF-8/size limits, write toke
 SHA-256 revision checks and conflict handling. Saves preserve exact text and may
 contain incomplete JSON during editing. Syntax validation is a separate Tool,
 never an implicit parse/stringify transformation of the saved data.
+
+Mermaid files (`.mmd` and `.mermaid`) use the same exact-text read and
+revision-checked write routes. New files start with a flowchart. The editor
+stores its per-file background in a Mermaid comment of the form
+`%% workbench-background: paper`, with `paper`, `white` and `black` as options.
 
 ## Explorer entry manipulation
 
