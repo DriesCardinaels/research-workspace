@@ -34,10 +34,18 @@ class DraftOperations:
         if operation == 'no-figures':
             # Hide images: a separate build without figures; the draft and its build history stay as they are.
             return drafts.compile_no_figures(d)
-        note = data.get('note', '')
+        with drafts.lock(d['paper_id'] + '/promote'):
+            return self._promote(project, d, data.get('note', ''))
+
+    def _promote(self, project, d, note):
+        """Build and publish while the caller holds the paper's promotion lock."""
+        drafts = project.drafts
+        with self.__lock:
+            project.require_active(d)
         result = drafts.promote(d, note)
         with self.__lock:
             try:
+                project.require_active(d)
                 active = drafts.active_version(d)
                 # Re-read the draft: comments or status changes may have arrived during the build.
                 path = drafts.state_path(d['paper_id'])
@@ -45,7 +53,7 @@ class DraftOperations:
                 new = project.import_pdf(active['name'], result['data'], version_of=active['id'],
                                          source_commit=result['commit'])
             except Exception:
-                drafts.rollback(d, result)
+                drafts.rollback(result)
                 raise
             warning = None
             try:

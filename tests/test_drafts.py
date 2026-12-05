@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from drafts import (SourceError, cite_uses, log_pages, no_figures_wrapper, parse_bib, relocate, removed_floats,
+from drafts import (Drafts, SourceError, cite_uses, log_pages, no_figures_wrapper, parse_bib, relocate, removed_floats,
                     word_changes)
 import test_editor
 from test_editor import sample_pdf
@@ -591,6 +591,129 @@ class DraftTests(test_editor.EditorTests):
         self.assertEqual(run(self.repo, 'git', 'diff', '--cached', '--name-only'), '')
         self.assertIn('qualifies it', (self.src / 'sections' / 'intro.tex').read_text())
         self.assertEqual(len(self.call('GET')[1]['changes']), 1)
+
+    def _promotion_state(self):
+        """Capture the observable Git and library state around a promotion.
+
+        @pre The fixture has an imported and linked paper.
+        @post The paper and Git state are unchanged.
+        @returns HEAD, index entries, source bytes, version response and archived history.
+        @throws OSError,subprocess.CalledProcessError: Fixture state cannot be read.
+        """
+        versions = self.request('GET', self.base + '/' + self.doc['id'] + '/versions')[1]
+        history = self.folder / '.research-workbench' / 'drafts' / 'history'
+        return (run(self.repo, 'git', 'rev-parse', 'HEAD'), run(self.repo, 'git', 'ls-files', '--stage'),
+                {str(path.relative_to(self.src)): path.read_bytes() for path in self.src.rglob('*.tex')},
+                versions, {path.name: path.read_bytes() for path in history.glob('*')})
+
+    def _promotion_build(self, root, main, out, name):
+        """Check the exported source and write a valid fixture PDF.
+
+        @param root,main,out,name: Source export, main file, new output directory and PDF stem.
+        @pre The source export contains the fixture's reviewed change.
+        @post A valid PDF exists in out.
+        @returns Successful compiler tuple with the PDF path.
+        @throws AssertionError,OSError: Unexpected export or output write failure.
+        """
+        self.assertEqual((root / 'sections' / 'intro.tex').read_text(),
+                         INTRO.replace('calls for caution', 'qualifies it'))
+        self.assertFalse((root / 'unrelated.tex').exists())
+        self.assertFalse((root.parent / 'notes.md').exists())
+        out.mkdir()
+        pdf = out / (name + '.pdf')
+        pdf.write_bytes(sample_pdf())
+        return True, '', [], pdf
+
+    def test_promotion_rejects_same_file_staging_before_build(self):
+        self.link()
+        path = self.src / 'sections' / 'intro.tex'
+        path.write_text(INTRO.replace('calls for caution', 'is staged'))
+        run(self.repo, 'git', 'add', str(path))
+        path.write_text(INTRO.replace('calls for caution', 'qualifies it'))
+        before = self._promotion_state()
+        with patch.object(Drafts, 'latexmk') as compiler:
+            code, result = self.call('POST', '/promote', {}, ok=None)
+        compiler.assert_not_called()
+        self.assertEqual(code, 422)
+        self.assertIn('paper/sections/intro.tex', result['error'])
+        self.assertEqual(self._promotion_state(), before)
+
+    def test_promotion_rejects_affected_staging_created_during_build(self):
+        self.link()
+        self.save(INTRO.replace('calls for caution', 'qualifies it'))
+        path = self.src / 'sections' / 'intro.tex'
+        before = self._promotion_state()
+
+        def stage_during_build(*args):
+            result = self._promotion_build(*args)
+            path.write_text(INTRO.replace('calls for caution', 'staged during build'))
+            run(self.repo, 'git', 'add', str(path))
+            path.write_bytes(before[2]['sections/intro.tex'])
+            return result
+
+        with patch.object(Drafts, 'latexmk', side_effect=stage_during_build) as compiler:
+            code, result = self.call('POST', '/promote', {}, ok=None)
+        compiler.assert_called_once()
+        self.assertEqual(code, 422)
+        self.assertIn('staged changes', result['error'])
+        after = self._promotion_state()
+        self.assertEqual((after[0], *after[2:]), (before[0], *before[2:]))
+        self.assertEqual(run(self.repo, 'git', 'show', ':paper/sections/intro.tex'),
+                         INTRO.replace('calls for caution', 'staged during build').strip())
+
+    def test_promotion_preserves_unrelated_staging_created_during_build(self):
+        self.link()
+        self.save(INTRO.replace('calls for caution', 'qualifies it'))
+        before = self._promotion_state()
+
+        def stage_during_build(*args):
+            result = self._promotion_build(*args)
+            (self.repo / 'notes.md').write_text('staged during build')
+            run(self.repo, 'git', 'add', 'notes.md')
+            return result
+
+        with patch.object(Drafts, 'latexmk', side_effect=stage_during_build):
+            _, result = self.call('POST', '/promote', {})
+        commit = result['commit']
+        self.assertEqual(run(self.repo, 'git', 'rev-parse', 'HEAD'), commit)
+        self.assertEqual(run(self.repo, 'git', 'show', '--format=', '--name-only', commit),
+                         'paper/sections/intro.tex')
+        self.assertEqual(run(self.repo, 'git', 'diff', '--cached', '--name-only'), 'notes.md')
+        self.assertEqual(run(self.repo, 'git', 'show', ':notes.md'), 'staged during build')
+        self.assertEqual(run(self.repo, 'git', 'show', ':paper/sections/intro.tex'),
+                         before[2]['sections/intro.tex'].decode().strip())
+        after = self._promotion_state()
+        self.assertEqual(after[2], before[2])
+        self.assertEqual(result['document']['source_commit'], commit)
+        self.assertEqual(len(json.loads(after[3])), 2)
+        self.assertEqual(json.loads(after[4][self.doc['id'] + '.json'])['promoted_commit'], commit)
+
+    def test_failed_import_preserves_newer_staging_and_restores_other_paths(self):
+        self.link()
+        self.save(INTRO.replace('calls for caution', 'qualifies it'))
+        (self.src / 'main.tex').write_text(MAIN.replace('article', 'report'))
+        (self.repo / 'notes.md').write_text('staged elsewhere')
+        run(self.repo, 'git', 'add', 'notes.md')
+        before = self._promotion_state()
+        path = self.src / 'sections' / 'intro.tex'
+
+        def fail_import(*args, **kwargs):
+            self.assertNotEqual(run(self.repo, 'git', 'rev-parse', 'HEAD'), self.base_commit)
+            path.write_text(INTRO.replace('calls for caution', 'staged during import'))
+            run(self.repo, 'git', 'add', str(path))
+            path.write_bytes(before[2]['sections/intro.tex'])
+            raise OSError('disk full')
+
+        with (patch.object(Drafts, 'latexmk', side_effect=self._promotion_build),
+              patch.object(Project, 'import_pdf', side_effect=fail_import)):
+            code, _ = self.call('POST', '/promote', {}, ok=None)
+        self.assertEqual(code, 500)
+        after = self._promotion_state()
+        self.assertEqual((after[0], *after[2:]), (before[0], *before[2:]))
+        self.assertEqual(run(self.repo, 'git', 'show', ':paper/main.tex'), MAIN.strip())
+        self.assertEqual(run(self.repo, 'git', 'show', ':paper/sections/intro.tex'),
+                         INTRO.replace('calls for caution', 'staged during import').strip())
+        self.assertEqual(run(self.repo, 'git', 'show', ':notes.md'), 'staged elsewhere')
 
 
 class RelocateTests(unittest.TestCase):

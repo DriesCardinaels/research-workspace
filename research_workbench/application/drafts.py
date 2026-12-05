@@ -20,7 +20,7 @@ from research_workbench.application.builds.variants import removed_floats
 from research_workbench.application.source_mapping import SourceMapping
 from research_workbench.infrastructure.processes.synctex import query_synctex
 from research_workbench.infrastructure.filesystem.storage import atomic_write as _atomic, json_bytes as _json, read_src, write_src, sha
-from research_workbench.infrastructure.processes.git import git, git_text
+from research_workbench.infrastructure.processes.git import git, git_text, locked_index
 from research_workbench.infrastructure.processes.latex import COMPILE_TIMEOUT, run_latexmk
 
 import copy
@@ -674,7 +674,7 @@ class Drafts:
         cfg, rel, base = self.active_file_target(doc, rel)
         path = base / 'active-file.pdf'
         if not path.is_file():
-            raise FileNotFoundError('No preview PDF for this file yet. Choose Compile active file.')
+            raise FileNotFoundError('No preview PDF for this file yet. Choose Compile file preview.')
         return path.read_bytes()
 
     # -- Hide images: the working tree built without figures, in a temporary folder outside the
@@ -744,12 +744,52 @@ class Drafts:
             lambda path: self.source_file(cfg, path), lambda args: self.synctex(doc, args)).to_pdf(rel, line)
 
     # -- promotion
+    def _staged_paths(self, top, commit, *, env=None):
+        """Return paths whose staged entries differ from the commit."""
+        return self._names(git(top, 'diff-index', '--cached', '--no-renames', '--name-only',
+                               '-z', commit, '--', env=env).stdout)
+
+    @staticmethod
+    def _overlaps_staging(path, staged):
+        """Find staged entries at the path or in a file/directory collision with it."""
+        return {entry for entry in staged
+                if entry == path or entry.startswith(path + '/') or path.startswith(entry + '/')}
+
+    def _require_unstaged(self, top, head, paths, *, env=None):
+        """Reject promotion when it would replace staged entries."""
+        staged = self._staged_paths(top, head, env=env)
+        affected = set().union(*(self._overlaps_staging(path, staged) for path in paths))
+        if affected:
+            raise SourceError('The draft has staged changes in ' + ', '.join(sorted(affected))
+                              + '. Commit or unstage those changes before saving a new version.')
+
+    @staticmethod
+    def _branch(top):
+        """Return the full checked-out branch name, or an empty string for detached HEAD."""
+        return git(top, 'symbolic-ref', '-q', 'HEAD', check=False).stdout.decode().strip()
+
+    @staticmethod
+    def _move_promotion_ref(top, branch, before, after, message, publish_index=None):
+        """Move the branch by compare-and-swap and publish the prepared index if supplied."""
+        git(top, 'update-ref', '-m', message, branch, after, before)
+        if publish_index is not None:
+            try:
+                publish_index()
+            except OSError:
+                git(top, 'update-ref', '-m', 'research-workbench: restore after index failure',
+                    branch, before, after)
+                raise
+
     def promote(self, doc, message_note=''):
         """Commit the changed .tex and .bib files, build that commit and import it as the next version.
 
-        Steps that can fail before anything is written: missing source link,
-        no changes, base commit not in history, commit failure. The build runs
-        on a clean export of the new commit, so the version matches git.
+        @param doc: Active document with linked LaTeX sources.
+        @param message_note: Optional extra text for the generated commit message.
+        @pre The linked repository is on a branch and the affected paths have no staged changes.
+        @post The PDF comes from the exact returned commit. Working files and unrelated staging are preserved.
+        @returns Promotion result for PDF import or rollback.
+        @throws SourceError: Invalid source, changed branch or staging, or failed Git operation or build.
+        @throws OSError,subprocess.SubprocessError: File or process failure.
         """
         cfg, active = self.require(doc)
         state = self.load_state(doc, active)
@@ -757,10 +797,16 @@ class Drafts:
         changes = self.present(state)
         if not changes:
             raise SourceError('There are no changes to save as a new version.')
-        if git(cfg['root_path'], 'merge-base', '--is-ancestor', state['base_commit'], 'HEAD', check=False).returncode:
+        top = cfg['top']
+        branch = self._branch(top)
+        if not branch:
+            raise SourceError('The repository is not on a branch (detached HEAD). Check out a branch first.')
+        head = git_text(top, 'rev-parse', branch)
+        if git(top, 'merge-base', '--is-ancestor', state['base_commit'], head, check=False).returncode:
             raise SourceError('The base commit is no longer part of the current branch. Check git first.')
         files = sorted({r['file'] for r in changes})
         repo_paths = [self.repo_rel(cfg, cfg['root_path'] / f) for f in files]
+        self._require_unstaged(top, head, repo_paths)
         lines = [f'Draft for v{active["number"] + 1}: {len(changes)} change(s) in {", ".join(files)}', '']
         outside = [r for r in changes if any(h['by'] == OUTSIDE for h in r['history'])]
         for r in changes:
@@ -772,28 +818,25 @@ class Drafts:
         lines += ['', f'Base: v{active["number"]} ({state["base_commit"][:7]}). Committed by the Research Workbench draft workflow.']
         if message_note:
             lines += ['', str(message_note)[:2000]]
-        head = git_text(cfg['top'], 'rev-parse', 'HEAD')
-        if git(cfg['top'], 'symbolic-ref', '-q', 'HEAD', check=False).returncode:
-            raise SourceError('The repository is not on a branch (detached HEAD). Check out a branch first.')
         with self.lock(doc['paper_id']), tempfile.TemporaryDirectory(prefix='research-workbench-build-') as tmp:
             # 1. Make the commit object with a private index: HEAD plus exactly these files.
             #    Nothing in the user's index or branch changes yet.
             env = {**os.environ, 'GIT_INDEX_FILE': str(Path(tmp) / 'index')}
-            def g(*args, input=None):
-                r = subprocess.run(['git', *args], cwd=cfg['top'], env=env, input=input, capture_output=True, timeout=120)
-                if r.returncode:
-                    raise SourceError('git ' + args[0] + ' failed: ' + r.stderr.decode('utf-8', 'replace').strip())
-                return r.stdout.decode('utf-8').strip()
-            g('read-tree', head)
-            g('add', '-A', '--', *repo_paths)  # -A also records deleted files
-            tree = g('write-tree')
-            if tree == git_text(cfg['top'], 'rev-parse', 'HEAD^{tree}'):
+            git(top, 'read-tree', head, env=env)
+            git(top, '--literal-pathspecs', 'add', '-A', '--', *repo_paths, env=env)
+            tree = git(top, 'write-tree', env=env).stdout.decode().strip()
+            if tree == git_text(top, 'rev-parse', head + '^{tree}'):
                 commit = head  # the changes are already committed; do not add an empty commit
             else:
-                commit = g('commit-tree', tree, '-p', head, '-F', '-', input='\n'.join(lines).encode('utf-8'))
+                commit = git(top, 'commit-tree', tree, '-p', head, '-F', '-',
+                             input='\n'.join(lines).encode('utf-8'), env=env).stdout.decode().strip()
+            committed_paths = self._names(git(top, 'diff-tree', '-r', '--no-commit-id', '--no-renames',
+                                              '--name-only', '-z', head, commit).stdout)
+            if set(committed_paths) - set(repo_paths):
+                raise SourceError('The draft replaces other Git paths. Resolve the file and folder changes before promoting.')
             # 2. Build that exact commit from a clean export.
             root_rel = self.repo_rel(cfg, cfg['root_path'])
-            archive = git(cfg['top'], 'archive', '--format=tar', commit, '--', root_rel).stdout
+            archive = git(top, 'archive', '--format=tar', commit, '--', root_rel).stdout
             export = Path(tmp) / 'src'
             export.mkdir()
             subprocess.run(['tar', '-x', '-f', '-', '-C', str(export)], input=archive, check=True, timeout=120)
@@ -802,22 +845,45 @@ class Drafts:
                 raise SourceError('The build from the committed source failed, so nothing was committed. '
                                   + (' | '.join(errors[:3]) or log[-500:]))
             data = pdf.read_bytes()
-        # 3. Only now move the branch (refusing if it moved meanwhile) and sync the index for these paths.
-        #    The caller imports the PDF next and calls rollback() if that fails.
-        moved = commit != head
-        if moved:
-            git(cfg['top'], 'update-ref', '-m', 'research-workbench: save draft as new version', 'HEAD', commit, head)
-            self.sync_index(cfg, repo_paths)
-        return {'commit': commit, 'head': head, 'moved': moved, 'paths': repo_paths, 'data': data}
+            # Exclude concurrent index writes between the second check and publication.
+            moved = commit != head
+            with locked_index(top) as (index_env, publish):
+                if self._branch(top) != branch or git_text(top, 'rev-parse', branch) != head:
+                    raise SourceError('The Git branch changed during the build. Retry the promotion.')
+                self._require_unstaged(top, head, repo_paths, env=index_env)
+                if moved:
+                    self._reset_promotion_entries(top, commit, committed_paths, index_env)
+                    self._move_promotion_ref(top, branch, head, commit,
+                                             'research-workbench: save draft as new version', publish)
+        return {'commit': commit, 'head': head, 'moved': moved, 'paths': committed_paths, 'data': data,
+                'top': top, 'branch': branch}
 
-    def sync_index(self, cfg, repo_paths):
-        r = git(cfg['top'], 'reset', '-q', 'HEAD', '--', *repo_paths, check=False)
-        return r.returncode == 0  # best effort: a stale index entry is shown by git status, not lost work
+    @staticmethod
+    def _reset_promotion_entries(top, commit, paths, env):
+        """Update only the named entries in the locked index copy."""
+        git(top, '--literal-pathspecs', 'reset', '-q', '--no-refresh', commit, '--', *paths, env=env)
 
-    def rollback(self, doc, result):
-        """Undo the branch move of a promotion whose library import failed."""
+    def rollback(self, result):
+        """Undo a promotion's branch move after its PDF import fails.
+
+        @param result: Result returned by promote.
+        @pre The PDF import failed and the result has not already been rolled back.
+        @post If the branch still points at the promoted commit, restore its previous tip.
+        @post Preserve newer staging and working files. Reset only entries still matching the promotion.
+        @returns None.
+        @throws SourceError,OSError,subprocess.SubprocessError: Git ref, index, or process failure.
+        """
         if not result['moved']:
             return
-        cfg, active = self.require(doc)
-        git(cfg['top'], 'update-ref', '-m', 'research-workbench: undo draft commit (import failed)', 'HEAD', result['head'], result['commit'])
-        self.sync_index(cfg, result['paths'])
+        top, branch = result['top'], result['branch']
+        head, commit = result['head'], result['commit']
+        with locked_index(top, wait=2) as (env, publish):
+            restore = []
+            if self._branch(top) == branch:
+                staged = self._staged_paths(top, commit, env=env)
+                restore = [path for path in result['paths'] if not self._overlaps_staging(path, staged)]
+                if restore:
+                    self._reset_promotion_entries(top, head, restore, env)
+            self._move_promotion_ref(top, branch, commit, head,
+                                     'research-workbench: undo draft commit (import failed)',
+                                     publish if restore else None)
