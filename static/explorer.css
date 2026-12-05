@@ -11,9 +11,11 @@
 .explorer-root{display:flex;align-items:center;gap:7px;padding:7px 5px;font-size:11px;color:var(--muted);border-radius:4px;margin-bottom:4px}
 .explorer-root svg{width:15px;height:15px}
 .explorer-menu{position:fixed;z-index:10000;min-width:200px;padding:5px;background:var(--panel,var(--paper,#25272b));color:var(--ink);border:1px solid var(--line);border-radius:7px;box-shadow:0 8px 28px #0005}
-.explorer-menu>button{display:block;width:100%;text-align:left;border:0;background:transparent;color:inherit;padding:7px 12px;border-radius:4px;font-size:12px;cursor:pointer}
-.explorer-menu>button:hover,.explorer-menu>button:focus-visible{background:var(--desk-tint);outline:none}
-.explorer-menu>button.danger{color:var(--danger,#dc6570);border-top:1px solid var(--line);margin-top:4px}
+.explorer-menu .editor-toolbar{flex-direction:column;align-items:stretch;gap:0}
+.explorer-menu .toolbar-item{display:block}
+.explorer-menu button{display:block;width:100%;text-align:left;border:0;background:transparent;color:inherit;padding:7px 12px;border-radius:4px;font-size:12px;cursor:pointer}
+.explorer-menu button:hover:not(:disabled),.explorer-menu button:focus-visible{background:var(--desk-tint);outline:none}
+.explorer-menu button[data-tool-emphasis="danger"]{color:var(--danger,#dc6570);border-top:1px solid var(--line);margin-top:4px}
 .explorer-dialog{width:min(420px,90vw)}
 .explorer-dialog [role=alert]{color:var(--danger,#dc6570)}
 @media(pointer:coarse){#projectTree .explorer-more{opacity:1}}

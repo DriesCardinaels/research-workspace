@@ -150,7 +150,6 @@
 :root:not([data-theme="light"]) .cm-s-default .cm-builtin,
 :root:not([data-theme="light"]) .cm-s-default .cm-type,
 :root:not([data-theme="light"]) .cm-s-default .cm-variable-3{color:var(--syntax-teal)}
-:root:not([data-theme="light"]) .cm-s-default .cm-comment,
 :root:not([data-theme="light"]) .cm-s-default .cm-meta,
 :root:not([data-theme="light"]) .cm-s-default .cm-qualifier,
 :root:not([data-theme="light"]) .cm-s-default .cm-hr{color:var(--muted)}
@@ -162,3 +161,14 @@
 :root:not([data-theme="light"]) .cm-s-default .cm-operator{color:var(--ink)}
 :root:not([data-theme="light"]) .cm-s-default .cm-error,
 :root:not([data-theme="light"]) .cm-s-default .cm-invalidchar{color:var(--bad)}
+
+:root{--comment-accent:#406158}
+:root:not([data-theme="light"]){--comment-accent:#9db6ae}
+.cm-s-default .cm-comment,.appearance-scheme-comment{
+  color:var(--comment-accent);
+  font-style:italic;
+}
+.ws-comment,.pdfa-comment,.note-comment-card > p{
+  border-inline-start:1px solid var(--comment-accent);
+  color:var(--comment-accent);
+}

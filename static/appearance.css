@@ -10,7 +10,7 @@
 :root[data-color-scheme] .cm-s-default :is(.cm-bracket,.cm-variable-2,.cm-keyword){color:var(--syntax-purple)}
 :root[data-color-scheme] .cm-s-default :is(.cm-atom,.cm-number){color:var(--syntax-yellow)}
 :root[data-color-scheme] .cm-s-default :is(.cm-builtin,.cm-type,.cm-variable-3){color:var(--syntax-teal)}
-:root[data-color-scheme] .cm-s-default :is(.cm-comment,.cm-meta,.cm-qualifier,.cm-hr){color:var(--muted)}
+:root[data-color-scheme] .cm-s-default :is(.cm-meta,.cm-qualifier,.cm-hr){color:var(--muted)}
 :root[data-color-scheme] .cm-s-default :is(.cm-string,.cm-string-2,.cm-quote){color:var(--syntax-green)}
 :root[data-color-scheme] .cm-s-default :is(.cm-variable,.cm-property,.cm-operator){color:var(--ink)}
 :root[data-color-scheme] .cm-s-default :is(.cm-error,.cm-invalidchar){color:var(--bad)}
@@ -73,7 +73,6 @@
 .appearance-scheme-heading{font-family:system-ui,sans-serif;font-size:12px;font-weight:600;color:var(--sample-text);margin-bottom:2px}
 .appearance-scheme-command{color:var(--sample-mauve)}
 .appearance-scheme-text{color:var(--sample-green)}
-.appearance-scheme-comment{color:var(--sample-muted)}
 .appearance-scheme-choice .appearance-choice-caption{align-items:flex-start;font-size:11px;line-height:1.45;margin-top:8px}
 .appearance-scheme-choice .appearance-choice-check{margin-top:1px}
 
