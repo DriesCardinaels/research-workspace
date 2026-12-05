@@ -65,4 +65,12 @@ assert.deepEqual(JSON.parse(run('JSON.stringify(calls)')), [...beforePdfCalls,'c
 await run(`api=async()=>{textView.file='changed.other';return {id:'new-pdf'};}`);
 await run(`openPdfTreeFile(project,{kind:'file',type:'pdf',path:'folder/book.pdf',name:'Book.pdf'},null)`);
 assert.equal(run('pdfTargets.length'),1,'late PDF resolution cannot replace a newly selected file');
+await run(`
+  textView.file='workflow.mmd';textView.canPreviewProjectPdf=false;
+  openDocument=async(doc,{review})=>calls.push(['open-document',doc.id,review]);
+`);
+await run(`openPdfTreeFile(project,{kind:'pdf',document:'book',name:'Book.pdf'},null)`);
+assert.deepEqual(JSON.parse(run('JSON.stringify(calls.at(-1))')),['open-document','book',true],
+  'a sidebar PDF uses the regular viewer when the active provider does not pair PDFs');
+assert.equal(run('pdfTargets.length'),1,'sidebar routing leaves the diagram preview out of the PDF open');
 console.log('PASS: sidebar PDFs join the active project workspace and stale resolutions preserve the current file');

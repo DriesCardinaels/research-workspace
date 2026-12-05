@@ -22,7 +22,8 @@ const module=new vm.SyntheticModule(['GlobalWorkerOptions','getDocument'],functi
 await module.link(()=>{});await module.evaluate();
 const load=name=>vm.runInContext(readFileSync(new URL('../static/features/notes/'+name,import.meta.url),'utf8'),context,
   {importModuleDynamically:async()=>module});
-context.window.EditorTools={icons:{register(){}},registry:{contribute:(_area,tool)=>contributions.set(tool.id,tool)},
+vm.runInContext(readFileSync(new URL('../static/toolbar.js',import.meta.url),'utf8'),context);
+context.window.EditorTools={...context.window.EditorTools,icons:{register(){}},registry:{contribute:(_area,tool)=>contributions.set(tool.id,tool)},
   Tool:{bind:(node,tool)=>node.execute=tool.execute}};
 context.window.EditorPanes={form:definition=>{const spec={definition,dialog:element('dialog')};forms.push(spec);return spec;},
   open:(dialog)=>{dialog.open=true;return dialog;}};

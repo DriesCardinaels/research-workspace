@@ -196,6 +196,14 @@ await run('openWorkspaceFiles()');
 await pickerButtons().find(button=>button.textContent==='Reference.pdf').onclick();
 assert.deepEqual(JSON.parse(run('JSON.stringify(calls.at(-1))')),
   ['preview','/api/projects/standalone/documents/reference/original#page=1&kind=context','Reference.pdf']);
+await run(`
+  textView.file='README.md';textView.canPreviewProjectPdf=false;
+  openDocument=async(doc,{review})=>calls.push(['document',doc.id,review]);
+  openWorkspaceFiles();
+`);
+await pickerButtons().find(button=>button.textContent==='Reference.pdf').onclick();
+assert.deepEqual(JSON.parse(run('JSON.stringify(calls.at(-1))')),['document','reference',true],
+  'the workspace file picker uses the regular PDF viewer from Markdown');
 await run(`openTreeFile=async(_item,entry,owner)=>calls.push(['navigate',entry.path,owner]);openWorkspaceFiles()`);
 await pickerButtons().find(button=>button.textContent==='Linked source / notes.txt').onclick();
 assert.deepEqual(JSON.parse(run('JSON.stringify(calls.at(-1))')),['navigate','notes.txt','reference'],

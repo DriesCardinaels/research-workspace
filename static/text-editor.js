@@ -22,6 +22,11 @@
      * @post No changes. @return {boolean} Unsaved changes. @throws {void} None.
      */
     get unsaved() { return this.#doc.getValue() !== this.#saved; }
+    /** Read the latest queued save so closing can wait for its result.
+     * @pre Session exists. @post Save state is unchanged.
+     * @return {Promise|null} Pending save. @throws {void} None.
+     */
+    get pendingSave() { return this.#saveQueue.pending; }
     /** Attach the buffer through the editor adapter, preserving history and selections.
      * @param {CodeMirror} editor Host-owned editor. @pre Same CodeMirror runtime.
      * @post Editor displays this buffer. @return {void} Nothing. @throws {Error} Editor failure.
@@ -76,17 +81,12 @@
      * Used by block formatting without exposing the native document to Tools.
      */
     transformLines(transform) {
-      if (typeof transform !== 'function') throw new TypeError('Line transformation must be callable');
-      const from = this.#doc.getCursor('from'), to = this.#doc.getCursor('to');
-      const last = to.line > from.line && to.ch === 0 ? to.line - 1 : to.line;
-      const start = { line: from.line, ch: 0 }, end = { line: last, ch: this.#doc.getLine(last).length };
-      const newline = this.#doc.lineSeparator() || '\n';
-      const replacement = this.#doc.getRange(start, end).split(/\r?\n/).map(line => {
-        const result = transform(line); if (typeof result !== 'string') throw new TypeError('Line transformation must return text'); return result;
-      }).join(newline);
-      const index = this.#doc.indexFromPos(start);
-      this.#doc.replaceRange(replacement, start, end, 'format-lines');
-      this.#doc.setSelection(start, this.#doc.posFromIndex(index + replacement.length));
+      const from = this.#doc.indexFromPos(this.#doc.getCursor('from'));
+      const to = this.#doc.indexFromPos(this.#doc.getCursor('to'));
+      const edit = window.EditorTools.lineEdit(this.getText(), from, to, transform);
+      const start = this.#doc.posFromIndex(edit.from);
+      this.#doc.replaceRange(edit.insert, start, this.#doc.posFromIndex(edit.to), 'format-lines');
+      this.#doc.setSelection(start, this.#doc.posFromIndex(edit.from + edit.insert.length));
     }
     /** Save a snapshot, retaining edits made while the request was pending.
      * @param {void} none. @pre Persist operation enforces SHA conflicts.
@@ -117,8 +117,10 @@
   }
   class TextWorkspace {
     #api; #base; #message; #onFile; #sessions = new Map(); #active; #editor; #tabs; #status; #tools; #mounts = []; #abort = new AbortController(); #destroyed = false; #openRun = 0; #capabilities; #content; #preview;
+    #opening = new Map(); #activatedRun = 0;
+    #fileTabs = new window.WorkspaceFileTabs(this, command => this.#run(command));
     #sourcePane; #previewPane; #previewTitle; #headerTools; #viewSwitch; #divider; #dragging = false; #ratio = .5; #writingView;
-    #spelling; #pdfPicker; #pdfSelect; #pdfSources = []; #pdfCatalogRun = 0; #pdfAuto = true; #activePdfHref = '';
+    #spelling; #pdfPicker; #pdfSelect; #pdfSources = []; #pdfCatalogRun = 0; #pdfAuto = true; #projectPdfTarget = null;
     /** Create a generic editor host with filetype-owned toolbar contributions.
      * @param {object} options Authenticated api, project base and message callback.
      * @pre FileTypes and EditorTools are loaded. @post Empty host owns its editor lifecycle.
@@ -136,7 +138,8 @@
         this.#viewSwitch.append(button);
       }
       this.#headerTools.append(this.#viewSwitch);
-      this.#tabs = document.createElement('div'); this.#tabs.className = 'text-tabs ws-file-strip'; this.#tabs.setAttribute('role', 'tablist');
+      this.#tabs = document.createElement('div'); this.#tabs.className = 'text-tabs ws-tabs ws-file-strip';
+      this.#tabs.setAttribute('role', 'tablist'); this.#tabs.setAttribute('aria-label', 'Open files');
       this.#tools = document.createElement('div'); this.#tools.className = 'text-tools ws-left-top';
       const editor = document.createElement('div'); editor.className = 'text-editor';
       this.#status = document.createElement('footer'); this.#status.className = 'text-status ws-statusbar'; this.#status.setAttribute('role', 'status');
@@ -146,17 +149,20 @@
       const pdfLabel = document.createElement('span'); pdfLabel.textContent = 'Workspace PDF';
       this.#pdfSelect = document.createElement('select'); this.#pdfSelect.setAttribute('aria-label','Workspace PDF');
       this.#pdfSelect.addEventListener('change',()=>this.#run(async()=>{
+        if (!this.canPreviewProjectPdf) return;
+        ++this.#pdfCatalogRun;
         this.#pdfAuto = false;
         const source = this.#pdfSources[Number(this.#pdfSelect.value)];
         if (this.#pdfSelect.value === '') {
-          this.#activePdfHref = '';
+          if (this.#preview?.unsaved) await this.#preview.flush();
+          this.#projectPdfTarget = null;
           if (this.#preview?.id === 'note-pdf') { this.#preview.dispose(); this.#preview = null; await this.openFile(this.file,this.sourceDocument); }
           return;
         }
         if (source) await this.#openWorkspacePdf(source);
       }));
       this.#pdfPicker.append(pdfLabel,this.#pdfSelect);
-      this.#sourcePane.append(this.#tabs, this.#pdfPicker, this.#tools, editor);
+      this.#sourcePane.append(this.#pdfPicker, this.#tools, editor);
       this.#previewPane = document.createElement('section'); this.#previewPane.className = 'text-preview-pane ws-right'; this.#previewPane.setAttribute('aria-label', 'Rendered preview');
       this.#previewTitle = document.createElement('div'); this.#previewTitle.className = 'ws-preview-header'; this.#previewTitle.textContent = 'Document preview';
       this.#previewPane.append(this.#previewTitle);
@@ -170,8 +176,8 @@
       this.#divider.addEventListener('pointermove', event => { if (!this.#dragging) return; const rect = this.#content.getBoundingClientRect(); if (rect.width) this.setSplitRatio((event.clientX - rect.left) / rect.width); }, { signal: this.#abort.signal });
       for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) this.#divider.addEventListener(name, () => { this.#dragging = false; }, { signal: this.#abort.signal });
       this.#content.append(this.#sourcePane, this.#divider, this.#previewPane);
-      this.root.append(this.#headerTools, this.#content, this.#status);
-      this.#editor = CodeMirror(editor, { value: '', lineNumbers: true, lineWrapping: true, mode: null, spellcheck: false });
+      this.root.append(this.#headerTools, this.#tabs, this.#content, this.#status);
+      this.#editor = CodeMirror(editor, { value: '', lineNumbers: true, lineWrapping: true, mode: null, spellcheck: false, readOnly: true });
       this.#spelling = window.Spelling?.attach(this.#editor, {file:() => this.file});
       this.#editor.on('change', () => this.#refresh());
       this.#editor.on('cursorActivity', () => this.#refresh());
@@ -202,7 +208,7 @@
     /** Read all-buffer dirty state. @param {void} none. @pre Host exists.
      * @post No changes. @return {boolean} Any unsaved file. @throws {void} None.
      */
-    get unsaved() { return [...this.#sessions.values()].some(entry => entry.session.unsaved); }
+    get unsaved() { return !!this.#preview?.unsaved || [...this.#sessions.values()].some(entry => entry.session.unsaved); }
     /** Read active path. @param {void} none. @pre Host exists.
      * @post No changes. @return {string|undefined} Path. @throws {void} None.
      */
@@ -224,18 +230,37 @@
       const key = JSON.stringify([sourceDocument, file]);
       let entry = this.#sessions.get(key);
       if (!entry) {
-        const query = new URLSearchParams({ path: file }); if (sourceDocument) query.set('source_document', sourceDocument);
-        const snapshot = await this.#api(this.#base + '/text-file?' + query);
-        if (this.#destroyed) return;
-        entry = { key, provider, sourceDocument, session: new TextSession(snapshot, update => this.#api(this.#base + '/text-file', { method: 'PUT', body: JSON.stringify({ ...update, path: file, source_document: sourceDocument }) }), provider.mode || null) };
-        this.#sessions.set(key, entry);
+        let opening = this.#opening.get(key);
+        if (!opening) {
+          const query = new URLSearchParams({ path: file });
+          if (sourceDocument) query.set('source_document', sourceDocument);
+          opening = this.#api(this.#base + '/text-file?' + query).then(snapshot => {
+            if (this.#destroyed) return;
+            const persist = update => this.#api(this.#base + '/text-file', {
+              method: 'PUT', body: JSON.stringify({ ...update, path: file, source_document: sourceDocument }),
+            });
+            const loaded = { key, provider, sourceDocument, order: run, session: new TextSession(snapshot, persist, provider.mode || null) };
+            this.#sessions.set(key, loaded);
+            return loaded;
+          }).finally(() => this.#opening.delete(key));
+          this.#opening.set(key, opening);
+        }
+        entry = await opening;
       }
-      if (run !== this.#openRun) return;
+      if (this.#destroyed) return;
+      if (this.#preview?.unsaved && !provider.capabilities.projectPdfPairing) await this.#preview.flush();
+      if (this.#destroyed) return;
+      if (run < this.#activatedRun && this.#active) { this.#refresh(); return; }
+      this.#activatedRun = Math.max(run, this.#activatedRun);
       if (this.#active) this.#active.writingMode = this.#writingView?.mode;
       this.#writingView?.dispose(); this.#writingView = null;
-      const pairedPdf = this.#preview?.id === 'note-pdf' && this.#preview.rebind ? this.#preview : null;
+      ++this.#pdfCatalogRun;
+      this.#active = entry;
+      const canPairPdf = this.canPreviewProjectPdf;
+      if (!canPairPdf) this.#pdfPicker.hidden = true;
+      const pairedPdf = canPairPdf && this.#preview?.id === 'note-pdf' && this.#preview.rebind ? this.#preview : null;
       if (!pairedPdf) this.#preview?.dispose(); this.#preview = null;
-      this.#active = entry; entry.session.attach(this.#editor);
+      entry.session.attach(this.#editor); this.#editor.setOption('readOnly', false);
       const resources = {
         file, linkedNote: !!sourceDocument,
         uploadNoteImage: async image => {
@@ -269,11 +294,102 @@
       if (this.root.isConnected) await this.#writingView?.mount?.();
       if (this.root.isConnected) await this.#refreshProjectPdfs();
     }
+    /** Read tab keys in opening order, including files with identical relative paths in different roots.
+     * @pre Host exists. @post No mutation. @return {string[]} Tab snapshot. @throws {void} None.
+     */
+    getOpenTabs() {
+      return [...this.#sessions.values()].sort((left, right) => left.order - right.order).map(entry => entry.key);
+    }
+
+    /** Resolve the identity and supported operations of a text tab.
+     * @param {string} key Tab key scoped to the source root and path.
+     * @pre Workspace is initialized. @post Selection, buffers and opening order are unchanged.
+     * @returns {object|null} Immutable target for this opening, or null for a closed tab.
+     * @throws {void} None.
+     */
+    getTabTarget(key) {
+      const entry = this.#sessions.get(key);
+      if (!entry || this.#destroyed) return null;
+      return entry.target ??= window.EditorTools.fileActionTarget({
+        key, file: entry.session.file, sourceDocument: entry.sourceDocument,
+        scope: entry.sourceDocument ? 'linked' : 'project', base: () => this.#base,
+      }, entry.provider, { close: true, pin: true });
+    }
+
+    /** Check whether closing a tab would discard edits.
+     * @pre Key comes from the strip. @post No mutation. @return {boolean} Whether the tab is saved.
+     * @throws {void} None.
+     */
+    isTabSaved(key) { return !this.#sessions.get(key)?.session.unsaved; }
+
+    /** Read the matching tab's close protection.
+     * @pre Host exists. @post No mutation. @return {boolean} Whether the tab is pinned. @throws {void} None.
+     */
+    isTabPinned(key) { return !!this.#sessions.get(key)?.pinned; }
+
+    /** Change close protection while preserving the current tab and opening order.
+     * @pre Key identifies an open tab. @post Updated controls. @throws {Error} Closed tab or rendering failure.
+     */
+    setTabPinned(key, pinned) {
+      const entry = this.#sessions.get(key);
+      if (!entry) throw new Error('Cannot pin a closed tab.');
+      entry.pinned = pinned;
+      this.#refreshTabs();
+    }
+
+    /** Close the selected tabs in one batch after saving in flight finishes and discards are confirmed.
+     * @pre Keys come from this host. @post Active close selects a neighbor or clears the editor.
+     * @return {Promise<boolean>} Whether tabs closed. @throws {Error} Save or activation failure.
+     */
+    async closeTabs(keys, { includePinned = false } = {}) {
+      const selected = keys.map(key => this.#sessions.get(key)).filter(Boolean);
+      const canClose = entry => this.#sessions.get(entry.key) === entry && (includePinned || !entry.pinned);
+      let closing = selected.filter(canClose);
+      let pending = closing.map(entry => entry.session.pendingSave).filter(Boolean);
+      while (pending.length) {
+        await Promise.all(pending);
+        closing = closing.filter(canClose);
+        pending = closing.map(entry => entry.session.pendingSave).filter(Boolean);
+      }
+      if (!closing.length) return false;
+      if (closing.includes(this.#active) && this.#preview?.unsaved) await this.#preview.flush();
+      const dirty = closing.filter(entry => entry.session.unsaved);
+      if (dirty.length && !confirm(`Close without saving edits to:\n${dirty.map(entry => entry.session.file).join('\n')}?`)) return false;
+
+      const tabs = this.getOpenTabs(), index = tabs.indexOf(this.#active?.key);
+      const activeClosing = closing.includes(this.#active);
+      for (const entry of closing) {
+        this.#sessions.delete(entry.key);
+        entry.session.dispose();
+      }
+      if (!activeClosing) { this.#refreshTabs(); return true; }
+
+      const next = tabs.slice(index + 1).find(key => this.#sessions.has(key))
+        || tabs.slice(0, index).reverse().find(key => this.#sessions.has(key));
+      if (next) {
+        const entry = this.#sessions.get(next);
+        await this.openFile(entry.session.file, entry.sourceDocument);
+      } else {
+        this.#active = null;
+        this.#writingView?.dispose(); this.#writingView = null;
+        this.#preview?.dispose(); this.#preview = null;
+        this.#pdfPicker.hidden = true;
+        this.#pdfSelect.value = ''; this.#projectPdfTarget = null; this.#pdfAuto = true;
+        for (const mount of this.#mounts) mount.dispose();
+        this.#mounts = [];
+        this.#tools.replaceChildren();
+        this.#editor.setOption('readOnly', true);
+        this.#editor.swapDoc(CodeMirror.Doc(''));
+        this.#refresh();
+        this.#onFile();
+      }
+      return true;
+    }
     /** Save every dirty buffer. @param {void} none. @pre Host is active.
      * @post Successful buffers are saved; failures preserve all remaining edits.
      * @return {Promise<void>} Completion. @throws {Error} First save failure.
      */
-    async saveAll() { for (const { session } of this.#sessions.values()) await session.save(); this.#refresh(); }
+    async saveAll() { if (this.#preview?.unsaved) await this.#preview.flush(); for (const { session } of this.#sessions.values()) await session.save(); this.#refresh(); }
     /** Reconnect the same buffers after a server session refresh.
      * @param {string} base Current authenticated project route.
      * @pre Same project root. @post Future reads/saves use the renewed route.
@@ -298,31 +414,41 @@
         await this.#refreshProjectPdfs();
       } finally { this.root.inert = false; }
     }
-    /** Supply narrow capabilities to Tools. @param {void} none. @pre Active file.
+    /** Supply narrow capabilities to Tools. @param {string} pdfLayout Optional layout for a PDF open. @pre Active file.
      * @post No mutation. @return {object} Current session and recovery interface. @throws {void} None.
      */
-    #context() { return { ...this.#capabilities(), workspaceControlsPdf:!!this.#capabilities().listProjectSources, session: this.#active?.session, file: this.file, sourceDocument: this.sourceDocument, writingView: this.#writingView, message: (text, error = false) => this.#message(text, error), unsaved: this.unsaved, saveAll: () => this.saveAll(), fileType: this.#active?.provider.id, keyTarget: this.root, view: 'source', previewMode: this.#content.dataset.view, setPreviewMode: mode => this.setPreviewMode(mode), openSidePreview:(id,factory,target) => this.openSidePreview(id,factory,target), run: command => this.#run(command) }; }
+    #context(pdfLayout) {
+      const capabilities = this.#capabilities();
+      return { ...capabilities, workspaceControlsPdf: this.canPreviewProjectPdf && !!capabilities.listProjectSources, session: this.#active?.session, file: this.file, sourceDocument: this.sourceDocument, writingView: this.#writingView, message: (text, error = false) => this.#message(text, error), unsaved: this.unsaved, saveAll: () => this.saveAll(), fileType: this.#active?.provider.id, keyTarget: this.root, view: 'source', previewMode: this.#content.dataset.view, setPreviewMode: mode => this.setPreviewMode(mode), openSidePreview:(id,factory,target) => this.openSidePreview(id,factory,target,pdfLayout), run: command => this.#run(command) };
+    }
     /** Report whether the current buffer can host a project PDF beside it.
-     * @pre Text workspace exists. @post No editor changes. @throws {void} None.
+     * @pre Text workspace exists. @post No editor changes.
+     * @returns {boolean} The active provider opts in and the PDF feature is available.
+     * @throws {void} None.
      */
-    get canPreviewProjectPdf() { return !!(this.#active && window.NoteSources && window.NotePdfPreview); }
+    get canPreviewProjectPdf() { return !!(this.#active?.provider.capabilities.projectPdfPairing && window.NoteSources && window.NotePdfPreview); }
     /** Show a workspace PDF using the existing note preview.
+     * @param {string} href PDF location. @param {string} name Optional PDF label.
+     * @param {object} reference Optional source reference. @param {string} layout Layout to restore; explicit opens default to split.
      * @pre Active note and validated project PDF URL. @post Text and history stay intact.
+     * @returns {Promise<void>} Preview completion.
      * @throws {Error} Unsupported preview or PDF load failure. Related: openSidePreview.
      */
-    previewProjectPdf(href, name, reference) {
+    previewProjectPdf(href, name, reference, layout) {
       if (!this.canPreviewProjectPdf) throw new Error('The active file cannot preview a PDF.');
-      return window.NoteSources.preview(href,this.#context(),reference,name);
+      return window.NoteSources.preview(href,this.#context(layout),reference,name);
     }
     /** Open a catalog PDF without inserting a link or saving source text.
+     * @param {object} source Authorized catalog entry. @param {string} layout Optional saved layout.
      * @pre Authorized tree source; host owns the active buffer.
-     * @post Stale resolution cannot replace another file's preview. @throws {Error} PDF resolution failure.
+     * @post Stale resolution cannot replace another file's preview.
+     * @returns {Promise<void>} Preview completion. @throws {Error} PDF resolution failure.
      */
-    async #openWorkspacePdf(source) {
+    async #openWorkspacePdf(source, layout) {
       const entry = this.#active, run = this.#pdfCatalogRun, base = await source.resolvePdf();
       if (this.#destroyed || entry !== this.#active || run !== this.#pdfCatalogRun) return;
       source.resolvedBase = base;
-      await this.previewProjectPdf(base+'/original#page=1&kind=context',source.entry.name);
+      await this.previewProjectPdf(base+'/original#page=1&kind=context',source.entry.name,undefined,layout);
     }
     /** Populate the shared project's PDFs automatically, without editing any note.
      * @pre Attached text workspace. @post One available PDF opens automatically; several require selection.
@@ -338,37 +464,49 @@
       this.#pdfSelect.replaceChildren();
       const none = document.createElement('option'); none.value = ''; none.textContent = 'No PDF'; this.#pdfSelect.append(none);
       sources.forEach((source,index)=>{const option=document.createElement('option');option.value=String(index);option.textContent=source.label;this.#pdfSelect.append(option);});
-      const activeBase = window.NoteSources.parse(this.#activePdfHref)?.base;
+      const activeBase = window.NoteSources.parse(this.#projectPdfTarget?.href)?.base;
       const retained = sources.findIndex(source=>(selected && JSON.stringify(source.target)===JSON.stringify(selected.target)) ||
         (activeBase && (source.resolvedBase===activeBase || activeBase.endsWith('/'+(source.target?.document || source.entry.review_document || 'NO_DOCUMENT')))));
       this.#pdfSelect.value = retained >= 0 ? String(retained) : '';
-      if (this.#preview || !this.#pdfAuto) return;
-      const reference = entry.provider.id === 'text' ? window.NoteSources.references(entry.session.getText())[0] : null;
-      if (reference) { await this.previewProjectPdf(reference.href,undefined,reference); return; }
-      if (sources.length === 1) { this.#pdfSelect.value = '0'; await this.#openWorkspacePdf(sources[0]); }
+      if (this.#preview) return;
+      if (this.#projectPdfTarget) {
+        const { href, name } = this.#projectPdfTarget;
+        await this.previewProjectPdf(href,name,undefined,entry.view); return;
+      }
+      if (!this.#pdfAuto) return;
+      const reference = window.NoteSources.references(entry.session.getText())[0];
+      if (reference) { await this.previewProjectPdf(reference.href,undefined,reference,entry.view); return; }
+      if (sources.length === 1) { this.#pdfSelect.value = '0'; await this.#openWorkspacePdf(sources[0],entry.view); }
     }
     /** Mount a filetype-owned side preview in the shared resizable workspace.
-     * @pre Factory supplies element/update/show/dispose; active note owns the request.
+     * @param {string} id Preview type. @param {Function} factory Preview controller constructor.
+     * @param {object} target Location passed to the preview controller.
+     * @param {string} layout Source/preview layout to use; defaults to split.
+     * @pre Factory supplies element/update/show/dispose; active file owns the request.
      * @post Existing buffer/history remain; repeated opens reuse the same preview.
+     * @returns {Promise<void>} Preview completion.
      * @throws {Error} Preview or rendering failure leaves the source editor intact.
      */
-    async openSidePreview(id, factory, target) {
+    async openSidePreview(id, factory, target, layout = 'split') {
       if (this.#destroyed) return;
       if (id === 'note-pdf') {
-        this.#activePdfHref = target.href;
+        if (!this.canPreviewProjectPdf) throw new Error('The active file cannot preview a PDF.');
+        this.#projectPdfTarget = { href: target.href, name: target.name };
         const base = window.NoteSources.parse(target.href)?.base;
         const index = this.#pdfSources.findIndex(source=>source.resolvedBase===base || base?.endsWith('/'+(source.target?.document || source.entry.review_document || 'NO_DOCUMENT')));
         if (index >= 0) this.#pdfSelect.value = String(index);
       }
       const entry = this.#active;
       if (this.#preview?.id !== id) {
+        if (this.#preview?.unsaved) await this.#preview.flush();
+        if (this.#destroyed || entry !== this.#active) return;
         const candidate = factory();
         if (!candidate?.element || !['update','show','dispose'].every(method=>typeof candidate[method]==='function')) throw new TypeError('Side previews need element, update, show and dispose');
         this.#preview?.dispose(); this.#preview = candidate; this.#previewPane.append(candidate.element);
       }
       const preview = this.#preview;
       this.#previewTitle.textContent = preview.label || 'Document preview';
-      this.#content.dataset.view = entry.view = 'split'; this.#refresh(); this.#editor.refresh();
+      this.#content.dataset.view = entry.view = layout; this.#refresh(); this.#editor.refresh();
       await new Promise(resolve=>{ const fallback = setTimeout(resolve,100); requestAnimationFrame(()=>{clearTimeout(fallback);resolve();}); });
       if (this.#destroyed || entry !== this.#active || preview !== this.#preview) return;
       await preview.show(target);
@@ -420,20 +558,30 @@
       for (const button of this.#viewSwitch.children) { button.textContent = this.#preview?.viewLabels?.[button.dataset.view] || {edit:'Source',split:'Both',preview:'Preview'}[button.dataset.view]; button.setAttribute('aria-label',button.textContent); button.classList.toggle('on', button.dataset.view === mode); button.setAttribute('aria-pressed', String(button.dataset.view === mode)); }
       if (this.#preview && this.#content.dataset.view !== 'edit') this.#preview.update(this.#active.session.getText());
       for (const mount of this.#mounts) mount.refresh(this.#context());
-      this.#tabs.replaceChildren();
-      for (const entry of this.#sessions.values()) {
-        const tab = document.createElement('button'); tab.type = 'button'; tab.textContent = entry.session.file + (entry.session.unsaved ? ' •' : '');
-        tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(entry === this.#active));
-        window.EditorTools.Tool.bind(tab, { id: 'text.open-tab', label: 'Open ' + entry.session.file, showText: true,
-          execute: () => this.openFile(entry.session.file, entry.sourceDocument) }, { run: command => this.#run(command) }); this.#tabs.append(tab);
-      }
-      this.#status.textContent = this.unsaved ? 'Unsaved changes · Ctrl/Cmd+S to save' : 'All changes saved';
+      this.#refreshTabs();
+      this.#status.textContent = this.unsaved ? 'Unsaved changes · Ctrl/Cmd+S to save' : this.#active ? 'All changes saved' : 'Open a file from the sidebar';
+    }
+    /** Publish current tab metadata to the shared strip and menu.
+     * @pre Host exists. @post Tabs reflect saved state and selection. @throws {Error} DOM failure.
+     */
+    #refreshTabs() {
+      const rows = this.getOpenTabs().map(key => {
+        const entry = this.#sessions.get(key);
+        return { key, file: entry.session.file, selected: entry === this.#active };
+      });
+      this.#fileTabs.render(this.#tabs, rows, {
+        activate: key => this.#run(() => {
+          const entry = this.#sessions.get(key);
+          return this.openFile(entry.session.file, entry.sourceDocument);
+        }),
+        menu: (key, x, y) => this.#fileTabs.show(key, x, y),
+      });
     }
     /** Release toolbar contributions and editor references after the caller saves.
      * @param {void} none. @pre Caller has preserved unsaved work.
      * @post Host listeners and DOM are removed. @return {void} Nothing. @throws {void} None.
      */
-    destroy() { this.#spelling?.dispose(); this.#destroyed = true; this.#abort.abort(); this.#writingView?.dispose(); this.#preview?.dispose(); this.#preview = null; for (const mount of this.#mounts) mount.dispose(); this.#mounts = []; for (const button of this.#viewSwitch.children) window.EditorTools.Tool.unbind(button); this.#headerTools.remove(); for (const entry of this.#sessions.values()) entry.session.dispose(); this.#sessions.clear(); this.#active = null; this.#editor.getWrapperElement().remove(); this.root.remove(); }
+    async destroy() { if (this.#preview?.unsaved) await this.#preview.flush(); this.#spelling?.dispose(); this.#destroyed = true; this.#abort.abort(); this.#fileTabs.dismiss(); this.#writingView?.dispose(); this.#preview?.dispose(); this.#preview = null; for (const mount of this.#mounts) mount.dispose(); this.#mounts = []; for (const button of this.#viewSwitch.children) window.EditorTools.Tool.unbind(button); this.#headerTools.remove(); for (const entry of this.#sessions.values()) entry.session.dispose(); this.#sessions.clear(); this.#active = null; this.#editor.getWrapperElement().remove(); this.root.remove(); }
   }
   const registry = window.EditorTools.registry;
   registry.contribute('text.actions', { id: 'text.save', label: 'Save files', info: 'Save all open text files', icon: 'save', shortcut: 'Ctrl/Cmd+S', enabled: ({ unsaved }) => !!unsaved, execute: ({ saveAll }) => saveAll() });

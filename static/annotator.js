@@ -137,6 +137,7 @@
       this.penWidth = this.cfg.pen_widths[1];
       this.scale = null; // null = fit width
       this.ann = { version: 1, highlights: [], strokes: [] };
+      this.quoteOverlays = [];
       this.undoStack = [];
       this.redoStack = [];
       this.pages = []; // {num, base (viewport@1), div, canvas, hl, tl, ink, rendered, renderTask}
@@ -225,34 +226,33 @@
       this.updateCurrentPage(true);
     }
 
+    /** Refresh page-dependent help on the current zoom controls.
+     * @pre Viewer exists. @post The fit control reflects the loaded page count.
+     * @returns {void} Nothing. @throws {Error} Control refresh failure.
+     */
     updatePageTooltip() {
-      const pages=this.doc?.numPages;
-      if (!pages) return;
-      const fit=(this.navigation || this.bar).querySelector('.pdfa-zoom, [aria-label="Fit to width"]');
-      if (fit) fit.setAttribute('title', `Fit to width (0) · ${pages} ${pages === 1 ? 'page' : 'pages'}`);
+      this.zoomToolbar?.refresh({ owner: this, view: this.o.bareBar ? 'pdf' : 'review' });
     }
 
     /** Apply shared icons to toolbar commands while retaining accessible names.
      * @param {void} none No arguments.
      * @pre Toolbar, navigation and shared icon catalog are initialized.
-     * @post Commands share one SVG style; selection colors, undo state and tooltips are refreshed.
+     * @post Commands share one SVG style; selection colors and tooltips are refreshed.
      * @return {void} Nothing.
      * @throws {Error} Icon or DOM failures propagate to the owning render/event boundary.
      */
     compactBar() {
       const names = {
         'Select':'select', 'Highlight':'highlight', 'Remove text':'strike', 'Replace text':'replace',
-        'Pen':'pen', 'Eraser':'eraser', 'Undo':'undo', 'Redo':'redo', '−':'minus', '+':'plus',
-        'Fit':'fit', 'Notes':'notes', 'Copy all':'copy', 'Save PDF':'save',
+        'Pen':'pen', 'Eraser':'eraser', 'Undo':'undo', 'Redo':'redo',
+        'Notes':'notes', 'Copy all':'copy', 'Save PDF':'save',
       };
       for (const button of new Set([...this.bar.querySelectorAll('.pdfa-btn'), ...(this.navigation?.querySelectorAll('.pdfa-btn') || [])])) {
         const label=button.textContent;
         const key=label.startsWith('Notes (')?'Notes':label;
-        if (key === 'Undo') button.disabled = this.o.delegate ? !this.o.delegate.canUndo() : !this.undoStack.length;
-        if (key === 'Redo') button.disabled = this.o.delegate ? !this.o.delegate.canRedo() : !this.redoStack?.length;
         if (!names[key]) continue;
         const title=button.getAttribute('title');
-        button.setAttribute('aria-label',label==='−'?'Zoom out':label==='+'?'Zoom in':label==='Fit'?'Fit to width':label);
+        button.setAttribute('aria-label',label);
         button.setAttribute('title',title?`${label}: ${title}`:label);
         button.classList.add('pdfa-icon');
         const icon = window.EditorTools.icons.create(names[key]);
@@ -278,17 +278,39 @@
       this.updatePageTooltip();
     }
 
-    /** Build page navigation. Pre: page input exists; post: stable input reused with fresh zoom controls. */
+    /** Build page navigation with the registered zoom tools.
+     * @pre Page input exists. @post Stable page input and fresh zoom controls share one row.
+     * @returns {HTMLElement} Navigation toolbar. @throws {Error} DOM failure.
+     */
     renderNavigation() {
       this.navigation = el("div", "pdfa-navigation", { role: "group", "aria-label": "PDF page and zoom" });
-      this.navigation.append(this.pageBox,
-        el("button", "pdfa-btn", { text: "−", title: "Zoom out (-)", "aria-label": "Zoom out", tool: { id: 'annotator.zoom-out', label: 'Zoom out', showText: true, execute: () => this.zoom(1 / 1.15)  }}),
-        el("button", "pdfa-btn pdfa-zoom", { text: this.scale === null ? "Fit" : Math.round(this.scale * 100) + "%", title: "Fit to width (0)", "aria-label": "Fit to width", tool: { id: 'annotator.fit', label: 'Fit to width', showText: true, execute: () => this.setScale(null)  }}),
-        el("button", "pdfa-btn", { text: "+", title: "Zoom in (+)", "aria-label": "Zoom in", tool: { id: 'annotator.zoom-in', label: 'Zoom in', showText: true, execute: () => this.zoom(1.15)  }}));
+      this.zoomToolbar = this.mountToolbar('pdf.zoom', 'PDF zoom');
+      this.navigation.append(this.pageBox, this.zoomToolbar.element);
       if (this.o.readOnly) this.navigation.append(...(this.o.barExtra || []));
-      this.navigationToolbar = window.EditorTools.registry.mount('pdf.navigation', { owner: this, view: this.o.bareBar ? 'pdf' : 'review' }, 'PDF navigation');
-      this.navigationToolbar.element.classList.add('pdfa-navigation-toolbar');
-      return this.navigationToolbar.element;
+      const toolbar = this.mountToolbar('pdf.navigation', 'PDF navigation').element;
+      toolbar.classList.add('pdfa-navigation-toolbar');
+      return toolbar;
+    }
+
+    /** Mount a PDF action area and retain its shortcut dispatcher for this viewer.
+     * @param {string} area Registry area. @param {string} label Accessible toolbar name.
+     * @pre Viewer options are available. @post This mount is disposed on rerender or teardown.
+     * @returns {object} Mounted toolbar. @throws {Error} Tool or DOM failure.
+     */
+    mountToolbar(area, label) {
+      const mount = window.EditorTools.registry.mount(area, { owner: this, view: this.o.bareBar ? 'pdf' : 'review' }, label);
+      (this.toolbars ||= []).push(mount);
+      return mount;
+    }
+
+    /** Dispose all toolbar mounts owned by this viewer.
+     * @pre Viewer may have rendered at least once. @post Previous controls stop handling shortcuts.
+     * @returns {void} Nothing. @throws {Error} Tool disposal failure.
+     */
+    disposeToolbars() {
+      for (const toolbar of this.toolbars || []) toolbar.dispose();
+      this.toolbars = [];
+      this.zoomToolbar = null;
     }
 
     /** Place owner-supplied slots. Pre: bar/navigation built; post: status belongs to its footer; navigation stays in the PDF pane. */
@@ -317,12 +339,15 @@
      * @param {void} none No arguments.
      * @pre Annotator options and annotations are initialized.
      * @post State is unchanged.
-     * @return {object} Frozen snapshot of tool, mode, notes and copy capability.
+     * @return {object} Frozen snapshot of mode, notes, copy, zoom and history capability.
      * @throws {Error} None under normal operation.
      */
     getToolbarState() {
       return Object.freeze({ tool: this.tool, readOnly: !!this.o.readOnly, bareBar: !!this.o.bareBar,
-        noteCount: this.ann.highlights.length, showNotes: this.showList, canCopyAll: !!this.o.onCopyAll });
+        noteCount: this.ann.highlights.length, showNotes: this.showList, canCopyAll: !!this.o.onCopyAll,
+        scale: this.scale, pageCount: this.doc?.numPages,
+        canUndo: this.o.delegate?.canUndo?.() ?? !!this.undoStack?.length,
+        canRedo: this.o.delegate?.canRedo?.() ?? !!this.redoStack?.length });
     }
     /** Handle tool activation errors at the user interaction boundary.
      * @param {Function} command Synchronous or asynchronous public operation.
@@ -354,11 +379,13 @@
 
     renderBar() {
       const b = this.bar;
+      this.disposeToolbars();
       b.replaceChildren();
+      if (this.o.toolbarHeading) b.append(this.o.toolbarHeading);
       if (this.o.readOnly) {
         b.append(el("span", "pdfa-legend", { text: this.o.readOnlyLabel || "Archived version · Read only" }),
           this.renderNavigation(),
-          window.EditorTools.registry.mount('pdf.actions', { owner: this, view: this.o.bareBar ? 'pdf' : 'review' }, 'PDF actions').element);
+          this.mountToolbar('pdf.actions', 'PDF actions').element);
         this.placeToolbarStatus();
         this.compactBar();
         return;
@@ -372,9 +399,9 @@
       more.append(window.EditorTools.icons.create('more'));
       settings.append(more, settingsContent);
       // Embedded owners can supply a stable pane heading; standalone viewers keep their own.
-      if (this.o.showTitle !== false) b.append(el("span", "pdfa-pane-title", { text: this.o.bareBar ? "PDF preview" : "PDF review" }));
+      if (!this.o.toolbarHeading && this.o.showTitle !== false) b.append(el("span", "pdfa-pane-title", { text: this.o.bareBar ? "PDF preview" : "PDF review" }));
       b.append(tools, settings);
-      tools.append(window.EditorTools.registry.mount('pdf.marks', { owner: this, view: this.o.bareBar ? 'pdf' : 'review' }, 'PDF annotation tools').element);
+      tools.append(this.mountToolbar('pdf.marks', 'PDF annotation tools').element);
       actions.append(...(this.o.barExtra || []));
       options.hidden = this.tool === 'select';
       options.append(el("span", "pdfa-option-label", { text: this.tool === "pen" ? "Pen style" : ["select", "highlight"].includes(this.tool) ? "Highlight color" : "Tip" }));
@@ -404,8 +431,8 @@
       if (["strikethrough", "replace", "eraser"].includes(this.tool)) {
         options.append(el("span", "pdfa-tool-hint", { text: {strikethrough:"Select text to strike through.",replace:"Select text, then enter its replacement.",eraser:"Click or drag across a mark to remove it."}[this.tool] }));
       }
-      options.append(window.EditorTools.registry.mount('pdf.options', { owner: this, view: this.o.bareBar ? 'pdf' : 'review' }, 'Additional tool options').element);
-      actions.append(window.EditorTools.registry.mount('pdf.actions', { owner: this, view: this.o.bareBar ? 'pdf' : 'review' }, 'PDF actions').element);
+      options.append(this.mountToolbar('pdf.options', 'Additional tool options').element);
+      actions.append(this.mountToolbar('pdf.actions', 'PDF actions').element);
       b.append(this.renderNavigation());
       this.placeToolbarStatus();
       this.compactBar();
@@ -430,31 +457,24 @@
       this.updatePageTooltip();
     }
 
+    /** Send keyboard events to the active PDF's mounted actions.
+     * @param {KeyboardEvent} e Candidate event. @pre Viewer owns document keyboard routing.
+     * @post Eligible shortcuts use the same controls as clicks. Typing and export guards apply.
+     * @returns {void} Nothing. @throws {Error} DOM or shortcut dispatch failure.
+     */
     onKey(e) {
-      if (!this.root.isConnected || this.exporting) return;
+      if (!this.root.isConnected || this.exporting || e.defaultPrevented) return;
       if (e.key === 'Escape') {
         const settings = this.bar.querySelector('.pdfa-settings[open]');
-        if (settings) { settings.open = false; settings.querySelector('summary').focus(); return; }
+        if (settings) { e.preventDefault(); settings.open = false; settings.querySelector('summary').focus(); return; }
       }
-      const hover = this.root.matches(":hover") || this.root.contains(document.activeElement);
-      if (!hover || isTyping()) return;
-      const mod = e.metaKey || e.ctrlKey;
-      if (!this.o.readOnly && mod && e.key.toLowerCase() === "z") { e.preventDefault(); window.EditorTools.registry.execute('pdf.actions', e.shiftKey ? 'pdf.redo' : 'pdf.undo', {owner:this}); return; }
-      if (!this.o.readOnly && mod && e.key.toLowerCase() === "y") { e.preventDefault(); window.EditorTools.registry.execute('pdf.actions','pdf.redo',{owner:this}); return; }
-      if (mod || e.altKey) return;
-      const k = e.key.toLowerCase();
-      if (k === "v") window.EditorTools.registry.execute('pdf.marks','select',{owner:this});
-      else if (k === "h") window.EditorTools.registry.execute('pdf.marks','highlight',{owner:this});
-      else if (k === "r") window.EditorTools.registry.execute('pdf.marks','strikethrough',{owner:this});
-      else if (k === "t") window.EditorTools.registry.execute('pdf.marks','replace',{owner:this});
-      else if (k === "p") window.EditorTools.registry.execute('pdf.marks','pen',{owner:this});
-      else if (k === "e") window.EditorTools.registry.execute('pdf.marks','eraser',{owner:this});
-      else if (k === "+" || k === "=") window.EditorTools.Tool.activate(this.navigation.querySelector('[data-tool-id="annotator.zoom-in"]'));
-      else if (k === "-") window.EditorTools.Tool.activate(this.navigation.querySelector('[data-tool-id="annotator.zoom-out"]'));
-      else if (k === "0") window.EditorTools.Tool.activate(this.navigation.querySelector('[data-tool-id="annotator.fit"]'));
-      else if (k === "escape") { this.closePop(); this.hideSelMenu(); }
-      else return;
-      e.preventDefault();
+      const active = document.activeElement, focusedPdf = active?.closest?.('.pdfa');
+      if (focusedPdf && focusedPdf !== this.root) return;
+      if ((!this.root.matches(':hover') && !this.root.contains(active)) || isTyping()) return;
+      if (this.toolbars?.some(toolbar => toolbar.activateShortcut(e))) return;
+      if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault(); this.closePop(); this.hideSelMenu();
+      }
     }
 
     // ------------------------------------------------------------ loading
@@ -468,15 +488,26 @@
         if (!annRes.ok) throw new Error("Could not load saved annotations. Reopen the project folder.");
         this.loadAnnotationSnapshot(await annRes.json());
         this.pdfjs = pdfjs;
-        this.loadingTask = pdfjs.getDocument({
-          data: this.bytes.slice(),
+        const pdfOptions = {
           cMapUrl: VENDOR + "/pdfjs/cmaps/", cMapPacked: true,
           standardFontDataUrl: VENDOR + "/pdfjs/standard_fonts/",
           wasmUrl: VENDOR + "/pdfjs/wasm/",
           iccUrl: VENDOR + "/pdfjs/iccs/",
           isEvalSupported: false,
-        });
+        };
+        this.loadingTask = pdfjs.getDocument({...pdfOptions, data:this.bytes.slice()});
         this.doc = await this.loadingTask.promise;
+        // A current export supplies the visible page. Keep the clean PDF for editing and re-export.
+        if (this.o.savedPdfUrl) {
+          try {
+            const saved = await fetch(this.o.savedPdfUrl);
+            if (saved.ok) {
+              this.savedPdfTask = pdfjs.getDocument({...pdfOptions, data:new Uint8Array(await saved.arrayBuffer())});
+              const savedDoc = await this.savedPdfTask.promise;
+              if (savedDoc.numPages === this.doc.numPages) this.savedPdf = savedDoc;
+            }
+          } catch { /* A missing or unreadable export falls back to the editable review. */ }
+        }
         for (let i = 1; i <= this.doc.numPages; i++) {
           const page = await this.doc.getPage(i);
           this.pages.push({ num: i, page, base: page.getViewport({ scale: 1 }), rendered: 0 });
@@ -493,6 +524,7 @@
 
     async destroy() {
       document.removeEventListener("keydown", this.onKey);
+      this.disposeToolbars();
       if (this.onToolbarOutside) document.removeEventListener("pointerdown", this.onToolbarOutside);
       this.resizeObs?.disconnect();
       this.io?.disconnect();
@@ -503,6 +535,8 @@
       // PDF.js owns document/worker cleanup on PDFDocumentLoadingTask.
       // Retaining it also permits cleanup when loading has failed.
       const task = this.loadingTask || this.doc?.loadingTask;
+      await this.savedPdfTask?.destroy();
+      this.savedPdf = this.savedPdfTask = null;
       await task?.destroy();
       this.loadingTask = null;
       this.doc = null;
@@ -581,6 +615,7 @@
       const s = this.lastScale;
       if (!p || p.rendered === s) return;
       p.rendered = s;
+      const savedPdf = this.savedPdf;
       const vp = p.page.getViewport({ scale: s });
       const dpr = window.devicePixelRatio || 1;
       const canvas = el("canvas", "pdfa-canvas");
@@ -588,16 +623,18 @@
       canvas.height = Math.floor(vp.height * dpr);
       try {
         p.renderTask?.cancel();
-        p.renderTask = p.page.render({ canvas, canvasContext: canvas.getContext("2d"), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null });
+        const page = savedPdf ? await savedPdf.getPage(p.num) : p.page;
+        if (this.savedPdf !== savedPdf || p.rendered !== s) return;
+        p.renderTask = page.render({ canvas, canvasContext: canvas.getContext("2d"), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null });
         await p.renderTask.promise;
-        if (p.rendered !== s) return;
+        if (p.rendered !== s || this.savedPdf !== savedPdf) return;
         p.canvas.replaceWith(canvas);
         p.canvas = canvas;
         p.div.classList.remove("loading");
         const tl = el("div", "textLayer");
         const layer = new this.pdfjs.TextLayer({ textContentSource: p.page.streamTextContent(), container: tl, viewport: vp });
         await layer.render();
-        if (p.rendered !== s) return;
+        if (p.rendered !== s || this.savedPdf !== savedPdf) return;
         p.tl.replaceWith(tl);
         p.tl = tl;
       } catch (e) {
@@ -631,7 +668,7 @@
 
     drawAnnotations(p) {
       p.hl.replaceChildren();
-      for (const h of this.ann.highlights) {
+      for (const h of [...(this.quoteOverlays || []), ...(this.savedPdf ? [] : this.ann.highlights)]) {
         for (const r of h.rects) {
           if (r.p !== p.num) continue;
           if (h.type === "strikethrough") {
@@ -664,6 +701,7 @@
         p.marks.append(mk);
       }
       p.ink.replaceChildren();
+      if (this.savedPdf) return;
       for (const st of this.ann.strokes) {
         if (st.page !== p.num) continue;
         p.ink.append(svg("path", { d: strokePath(st.points), stroke: st.color, "stroke-width": st.width, class: "pdfa-stroke", "data-id": st.id }));
@@ -676,6 +714,16 @@
     loadAnnotationSnapshot(snapshot) {
       this.savedAnn = JSON.parse(JSON.stringify(snapshot));
       this.ann = { version: 1, highlights: (snapshot.highlights || []).map(migrateComments), strokes: snapshot.strokes || [] };
+    }
+
+    /** Paint linked note quotes independently of editable PDF annotations.
+     * @param {object[]} marks Matched passages owned by the note.
+     * @pre Each overlay has page rectangles. @post Saving, undo and export see only PDF edits.
+     * @returns {void} @throws {Error} Rendering failure.
+     */
+    setQuoteOverlays(marks) {
+      this.quoteOverlays = marks;
+      for (const page of this.pages) if (page.hl) this.drawAnnotations(page);
     }
 
     // Marks supplied by the owner (read-only views), e.g. draft changes.
@@ -811,8 +859,9 @@
       if (!hit) return null;
       const s = this.lastScale;
       const x = (clientX - hit.r.left) / s, y = (clientY - hit.r.top) / s;
-      for (let i = this.ann.highlights.length - 1; i >= 0; i--) {
-        const h = this.ann.highlights[i];
+      const marks = [...(this.quoteOverlays || []), ...this.ann.highlights];
+      for (let i = marks.length - 1; i >= 0; i--) {
+        const h = marks[i];
         if (h.rects.some((r) => r.p === hit.p.num && x >= r.x - 1 && x <= r.x + r.w + 1 && y >= r.y - 1 && y <= r.y + r.h + 1)) return h;
       }
       return null;
@@ -866,11 +915,12 @@
       if (this.o.onMarkClick) { this.o.onMarkClick(h, e); return; }
       const c = this.markColor(h);
       const heading = el("div", "pdfa-pophead", { text: `p. ${h.page} · ${c.label}` });
-      const recolor = h.type !== "strikethrough" && (this.o.readOnly ? this.o.markRecolor?.(h) : {
+      const readOnly = this.o.readOnly || this.quoteOverlays?.includes(h);
+      const recolor = h.type !== "strikethrough" && (readOnly ? this.o.markRecolor?.(h) : {
         colors: this.cfg.highlight_colors,
         apply: color => { h.color = color; this.changed(); this.redraw(); },
       });
-      if (this.o.readOnly) {
+      if (readOnly) {
         heading.textContent += recolor?.caption || ` · ${this.o.readOnlyLabel || "Archived"}`;
         this.pop.replaceChildren(heading, el("blockquote", "", { text: h.text }));
         if (recolor) this.pop.append(this.markColorControl(h, heading, recolor));
@@ -1189,8 +1239,19 @@
     }
 
     // ------------------------------------------------------------ persistence
+    /** Reveal editable layers when a saved export no longer reflects the review.
+     * @pre Viewer has loaded. @post Pages repaint from the original with current review geometry.
+     * @returns {void} @throws {Error} Page layout failure.
+     */
+    showEditablePages() {
+      if (!this.savedPdf) return;
+      this.savedPdf = null;
+      this.lastScale = null;
+      this.relayout();
+    }
     changed() {
       if (this.o.readOnly || this.o.delegate) return;
+      this.showEditablePages();
       this.revision = (this.revision || 0) + 1;
       this.dirty = true;
       this.setStatus("Saving editable annotations…");
@@ -1256,6 +1317,7 @@
       if (!response.ok) throw new Error('Could not refresh annotations.');
       const saved = await response.json();
       if (this.dirty || this.savePromise || this.revision !== revision || !this.doc) return;
+      if (JSON.stringify(saved) !== JSON.stringify(this.savedAnn)) this.showEditablePages();
       this.adoptSavedAnnotations(this.savedAnn, saved);
     }
     async flush() {

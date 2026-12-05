@@ -29,6 +29,18 @@
     return '[' + label.replace(/[\r\n]/g,' ').replace(/[\\[\]]/g,'\\$&') + '](' + href + ')';
   }
 
+  /** Insert an authorized link after the selection, preserving surrounding words.
+   * @param {string} text Note snapshot. @param {number} at UTF-16 insertion offset.
+   * @param {string} link Resolved Markdown link. @pre Target was authorized by the host.
+   * @post Source is untouched. @returns {object} Insertion edit. @throws {Error} Missing link.
+   */
+  function insertLinkEdit(text, at, link) {
+    if (!link) throw new Error('Choose a project file.');
+    const before = at && !/\s/.test(text[at - 1]) ? ' ' : '';
+    const after = at < text.length && !/\s/.test(text[at]) ? ' ' : '';
+    return {from: at, to: at, insert: before + link + after};
+  }
+
   /** Serialize a same-root image as ordinary relative Markdown.
    * @param {string} file Current note path. @param {string} path Selected tree image path.
    * @param {string} label Image filename used as alt text.
@@ -221,5 +233,5 @@
     }
     body.append(document.createTextNode(text.slice(offset)));
   }
-  window.NoteSources = Object.freeze({parse,parseProjectFile,projectFileLink,imageLink,normalize,locate,anchor,preview,renderComment,location,plain,references,recolorLine});
+  window.NoteSources = Object.freeze({parse,parseProjectFile,projectFileLink,imageLink,insertLinkEdit,normalize,locate,anchor,preview,renderComment,location,plain,references,recolorLine});
 })();

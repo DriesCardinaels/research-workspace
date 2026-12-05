@@ -21,28 +21,52 @@
     const spec = window.EditorPanes.form({title:entry ? 'Edit comment' : 'Add comment',
       fields:[{name:'comment',label:'Comment',type:'textarea',value:entry?.comment || '',required:true}],submitLabel:entry ? 'Save comment' : 'Add comment',
       onSubmit:({comment}) => {
-        const replacement = model.annotate(selection,comment);
+        const replacement = model.replaceComment(selection,comment);
         if (entry) session.replaceTextRange(entry.start,entry.end,replacement,entry.raw);
         else { if (session.getSelection() !== selection) throw new Error('Selection changed. Select text again.'); session.replaceSelection(replacement); }
         context.run(() => {});
       }});
     return open(context,spec);
   }
+
+  /** Resolve enclosing highlight markers before replacing a snapshot range.
+   * @param {string} text Note. @param {number} from,to UTF-16 offsets.
+   * @param {string} color,mode Highlight options. @pre The range is ordered.
+   * @post Source is unchanged. @returns {object} Replacement edit. @throws {TypeError} Invalid color.
+   */
+  function highlightEdit(text, from, to, color, mode) {
+    if (from !== to && !text.slice(from, to).includes('\n')) {
+      const lineStart = from ? text.lastIndexOf('\n', from - 1) + 1 : 0;
+      const lineEnd = text.indexOf('\n', to);
+      const located = [...model.visibleLines(lineEnd < 0 ? text : text.slice(0, lineEnd))].at(-1);
+      const source = located?.[1] === lineStart ? located[0] : '';
+      const code = [...source.matchAll(/(`+)([^`]*?)\1/g)];
+      for (const match of source.matchAll(/==(?:\{#[a-f\d]{6}\})?.*?==/gi)) {
+        if (code.some(span => match.index >= span.index && match.index < span.index + span[0].length)) continue;
+        const start = lineStart + match.index, end = start + match[0].length;
+        if (start <= from && to <= end) { from = start; to = end; break; }
+      }
+    }
+    return {from, to, insert: model.formatHighlight(text.slice(from, to), color, mode)};
+  }
+
   registry.contribute('notes.tools', {
     id:'notes.highlight',label:'Highlight',icon:'noteHighlight',shortcut:'Ctrl/Cmd+Shift+H',
+    content: {fileTypes:['text'], notes:true, options:['mode','color'],
+      edit:(text,from,to,{color = 'yellow', mode = 'toggle'})=>highlightEdit(text,from,to,color,mode)},
     /** Highlight selected text with the retained color, or remove an existing highlight.
      * @pre Active text session. @post One undoable plain-text edit.
      * @throws {Error} Session failure reaches host dispatcher.
      */
     execute:({session,writingView}) => {
       writingView?.selectHighlight();
-      const text = session.getSelection() || 'text';
-      const highlighted = text.split(/(\r\n|\n)/).filter(line => line && !/^\r?\n$/.test(line)).every(line => /^==(?:\{#[a-f\d]{6}\})?.*==$/i.test(line));
-      session.replaceSelection(highlighted ? text.replace(/^==(?:\{#[a-f\d]{6}\})?(.*?)==$/gim,'$1') : model.highlight(text,writingView?.highlightColor || model.palette[0].color));
+      session.replaceSelection(model.formatHighlight(session.getSelection(),writingView?.highlightColor || model.palette[0].color,'toggle'));
     },
   });
   registry.contribute('notes.tools', {
     id:'notes.highlightColor',label:'Highlight color',icon:'notePalette',info:'Pastel highlights and custom colors',
+    content: {fileTypes:['text'], notes:true, options:['color'], requiredOptions:['color'],
+      edit:(text,from,to,options)=>highlightEdit(text,from,to,options.color,'apply')},
     /** Choose a pastel or any RGB color and apply it to selected text.
      * @pre Active note. @post Chosen color is retained and persisted with the highlight.
      * @throws {Error} Form or session failure reaches host dispatcher.
@@ -55,7 +79,7 @@
         fields:[{name:'color',label:'Custom color',type:'color',value:current}],submitLabel:selection ? 'Apply highlight' : 'Set highlight color',
         onSubmit:({color}) => {
           if (selection && session.getSelection() !== selection) throw new Error('Selection changed. Select text again.');
-          if (selection) session.replaceSelection(model.highlight(selection,color));
+          if (selection) session.replaceSelection(model.formatHighlight(selection,color,'apply'));
           writingView.highlightColor = color; context.run(() => {});
         }});
       const swatches = document.createElement('div'); swatches.className = 'note-color-swatches'; swatches.setAttribute('role','group'); swatches.setAttribute('aria-label','Default pastel colors');
@@ -73,12 +97,20 @@
     },
   });
   registry.contribute('notes.tools', {id:'notes.comment',label:'Add comment',icon:'noteComment',shortcut:'Ctrl/Cmd+Alt+M',
+    content: {fileTypes:['text'], notes:true, options:['comment'], requiredOptions:['comment'],
+      edit:(text,from,to,{comment})=>({from,to,insert:model.annotate(text.slice(from,to),comment)})},
     enabled:({session}) => !!session?.getSelection().trim(),
     /** Annotate selected text. @pre Nonempty selection. @post Opens comment form.
      * @throws {Error} Form failure reaches host dispatcher.
      */
     execute:context => commentForm(context),
   });
+  for (const [kind, label, options] of [['edit','Edit comment',['comment_id','comment']],['remove','Remove comment',['comment_id']]]) {
+    window.EditorTools.registerContentAction({ id:'notes.comment.'+kind, label, fileTypes:['text'], notes:true,
+      requiresSelection:false, options, requiredOptions:options,
+      edit:(_text,from,to,{comment},{commentText})=>({from,to,insert:kind === 'remove' ? commentText : model.annotate(commentText,comment)}),
+    });
+  }
   registry.contribute('notes.tools', {id:'notes.comments',label:'View comments',icon:'noteComment',
     /** Review, edit or remove persisted comments. @pre Active note session.
      * @post Comment text uses safe DOM nodes; edits use verified source ranges.
@@ -94,7 +126,7 @@
         window.NoteSources.renderComment(body,entry.comment,{...context,dismiss:() => dialog.close()},entry.text); card.append(quote,body);
         for (const [label,execute] of [
           ['Edit comment',() => { dialog.close(); commentForm(context,entry); }],
-          ['Remove comment',() => { context.session.replaceTextRange(entry.start,entry.end,entry.text,entry.raw); dialog.close(); context.run(() => {}); }],
+          ['Remove comment',() => { context.session.replaceTextRange(entry.start,entry.end,model.replaceComment(entry.text,null),entry.raw); dialog.close(); context.run(() => {}); }],
         ]) { const button = document.createElement('button'); button.type = 'button'; button.textContent = label; Tool.bind(button,{id:'notes.comment.'+label,label,showText:true,execute},context); card.append(button); }
         dialog.append(card);
       }
@@ -104,6 +136,8 @@
     },
   });
   registry.contribute('notes.tools', {id:'notes.fileSource',label:'Add project file',icon:'noteSource',
+    content: {fileTypes:['text'], notes:true, options:['path','source_document','document'],
+      edit:(text,_from,to,_options,{link})=>window.NoteSources.insertLinkEdit(text,to,link)},
     enabled:context => !!context.listProjectSources && !!context.writingView,
     /** Add a link at the cursor or after the selection.
      * @pre Active note and project tree capability. @post A single undoable edit.
@@ -124,6 +158,8 @@
     },
   });
   registry.contribute('notes.tools', {id:'notes.insertImage',label:'Insert image',icon:'mdImage',
+    content: {fileTypes:['text'], notes:true, options:['path','source_document'], requiredOptions:['path'],
+      edit:(text,_from,to,_options,{link})=>window.NoteSources.insertLinkEdit(text,to,link)},
     enabled:context => !!context.listProjectSources && !!context.writingView,
     /** Pick an image in the note's source root and insert after its captured selection.
      * @param {object} context Current note, owner and project catalog capabilities.
@@ -149,6 +185,9 @@
     },
   });
   registry.contribute('notes.tools', {id:'notes.pdfSource',label:'Link quote to PDF page',icon:'notePdfSource',
+    content: {fileTypes:['text'], notes:true, options:['document','page','comment','color','match','kind'],
+      requiredOptions:['document','page'],
+      edit:(text,from,to,{comment},{link})=>({from,to,insert:model.attachSource(text.slice(from,to),link,comment)})},
     enabled:context => !!context.listProjectSources && !!context.session?.getSelection().trim(),
     /** Attach a verified source page, optionally inside a comment, to the selected quote.
      * @pre Selected quote and project PDF capabilities. @post One undoable text edit.
@@ -183,7 +222,7 @@
           const apply = selectedPage => {
             ensureActive();
             const link = '[' + (kind==='context'?'Context':'Source') + ' p. ' + selectedPage + '](' + window.NoteSources.location(base + '/original#page=' + selectedPage,color,match.trim(),kind) + ')';
-            session.replaceSelection(comment.trim() ? model.annotate(selection,comment.trim() + '\n' + link) : selection + ' ' + link);
+            session.replaceSelection(model.attachSource(selection,link,comment));
             context.run(() => {});
           };
           if (pages.length === 1) apply(pages[0]);
@@ -193,6 +232,20 @@
     },
   });
   registry.contribute('notes.tools',{id:'notes.sourceColor',label:'Quote underline color',icon:'notePalette',
+    content: {fileTypes:['text'], notes:true, options:['color'], requiredOptions:['color'],
+      /** Recolor selected physical lines outside fenced code. @pre Note snapshot and valid selection.
+       * @post Source is unchanged. @returns {object} Replacement. @throws {Error} Invalid color.
+       */
+      edit(text, from, to, {color}) {
+        const visible = new Set([...model.visibleLines(text)].map(([,offset])=>offset));
+        let offset = from ? text.lastIndexOf('\n',from - 1) + 1 : 0;
+        color = model.normalizeColor(color);
+        return window.EditorTools.lineEdit(text,from,to,line=>{
+          const start = offset;
+          offset = text.indexOf('\n',start) + 1;
+          return visible.has(start) ? window.NoteSources.recolorLine(line,color) : line;
+        });
+      }},
     enabled:context => !!context.writingView?.sourceAtCursor?.(),
     /** Recolor the current linked quote and its PDF mark as one native text edit.
      * @pre Cursor/selection on a linked quote. @post Saved source color drives both views.

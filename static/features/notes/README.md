@@ -168,7 +168,7 @@ checked against the PDF page count. No OCR or external service is used.
 A source persists as an ordinary Markdown link, labeled `Source p. 12`, targeting
 `/api/projects/PROJECT_ID/documents/REVISION_ID/original#page=12`.
 The formatted note displays a keyboard-accessible link. It opens the existing
-read-only PDF viewer beside the note, preserving its buffer, selection and undo.
+PDF review viewer beside the note, preserving its buffer, selection and undo. Active revisions support the ordinary PDF markup tools and autosave. Archived revisions open read-only.
 Linked notes open in Both mode by default. Notes/Both/PDF controls share the
 resizable workspace used by README and TeX previews.
 PDF revisions remain fixed even when the source file gains a newer version.
@@ -179,7 +179,7 @@ Color and optional verbatim matching text persist in the link fragment as
 For paraphrases, supply the actual PDF passage in the quote-link dialog. Missing or repeated
 passages show a warning rather than marking guessed text.
 
-PDF marks are note-owned overlays rebuilt from saved source links, alongside existing
+Linked quote marks are note-owned overlays rebuilt from saved source links, alongside existing
 PDF review marks. They do not modify original PDF bytes or stored review annotations.
 Unsaved source color edits update the overlay immediately; save the note to retain them.
 
@@ -192,7 +192,7 @@ removal. Source creation and removal use native undo and explicit saving.
 ranges, color serialization and comment rendering. `pdf-preview.js` owns matched
 quote geometry and the PDF preview lifecycle. Load both between `annotations.js`
 and `editor.js`. The text presentation receives a third, optional host context argument;
-the application supplies `listProjectSources`, `openProjectSource`, and
+the application supplies `listProjectSources`, `openProjectSource`, `pdfReviewOptions`, and
 `pdfSourceColors` capabilities.
 No new dependencies: bundled PDF.js **6.1.200**, Marked **15.0.12**, and
 CodeMirror **5.65.16**. Tests: `node tests/test_notes.mjs` and

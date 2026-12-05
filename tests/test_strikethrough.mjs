@@ -36,7 +36,7 @@ const context=vm.createContext({window:{PDFLib,getSelection:()=>({removeAllRange
   }
   exported=opts.body;return {ok:true};
  }
- return url.endsWith('/annotations')?{ok:true,json:async()=>savedAnnotations}:{ok:true,arrayBuffer:async()=>bytes.slice().buffer};
+ return url.endsWith('/annotations')?{ok:true,json:async()=>savedAnnotations}:{ok:true,arrayBuffer:async()=>(url.endsWith('/annotated') ? exported : bytes).slice().buffer};
 }});
 new vm.Script(withToolRuntime(fs.readFileSync(root+'/static/annotator.js','utf8')),{importModuleDynamically:specifier=>import(pathToFileURL(root+specifier))}).runInContext(context);
 const prototype=context.window.PdfAnnotator.prototype;
@@ -55,7 +55,7 @@ a.undo();assert.equal(a.ann.highlights.length,1);
 for(let p=2;p<=4;p++)a.addHighlight({rects:rects.map(r=>({...r,p})),text:'remove these words'},'yellow','strikethrough');
 // Old highlight records with no type remain highlighted.
 a.ann.highlights.push({id:'old',page:1,rects:[{p:1,x:45,y:110,w:100,h:18}],color:'yellow',text:'old highlight',comments:[]});
-const screen={num:1,hl:element('svg'),marks:element('div'),ink:element('svg')};
+const screen={num:1,base:a.pages[0].base,hl:element('svg'),marks:element('div'),ink:element('svg')};
 a.drawAnnotations(screen);
 assert.equal(screen.hl.children.filter(x=>x.tag==='line').length,2);
 assert.equal(screen.hl.children.filter(x=>x.tag==='rect').length,1);
@@ -75,9 +75,13 @@ assert.equal(saveButton.textContent,'Save replacement');
 form.input.value='  ';saveButton.events.click();assert.equal(replacement.comments.length,0);
 form.input.value='new wording';saveButton.events.click();
 assert.equal(replacement.comments[0].text,'Replacement: new wording');
+const quoteOverlay={...replacement,id:'note-source-0',text:'Linked note quote'};
+a.setQuoteOverlays([quoteOverlay]);
 assert.ok(await a.flush());
 const b=viewer();await b.open();assert.equal(b.ann.highlights.filter(h=>h.type==='strikethrough').length,5);
 assert.equal(b.ann.highlights.at(-1).comments[0].text,'Replacement: new wording');
+assert.ok(!b.ann.highlights.some(item=>item.id===quoteOverlay.id),'linked quotes are excluded from saved reviews');
+b.setQuoteOverlays([quoteOverlay]);
 await b.exportPdf();assert.ok(exported,b.lastStatus);assert.equal(drawn.length,9);
 for(const [i,line] of drawn.entries()){
  const r=i<8?rects[i%2]:replacementRect;const viewport=b.pages[line.index].base;
@@ -97,5 +101,13 @@ for(let n=1;n<=4;n++){
  const ops=await page.getOperatorList();
  assert.ok(ops.fnArray.includes(pdfjs.OPS.constructPath),'exported markup must contain drawing operations');
 }
+const reopened=viewer();reopened.o.savedPdfUrl='/annotated';await reopened.open();
+assert.equal(reopened.savedPdf?.numPages,4,'reopening selects the saved PDF');
+assert.ok((await (await reopened.savedPdf.getPage(1)).getAnnotations()).length,'selected PDF contains exported comments');
+reopened.drawAnnotations(screen);
+assert.equal(screen.hl.children.length,0,'saved marks are painted once');
+reopened.relayout=()=>{};
+reopened.changed();assert.equal(reopened.savedPdf,null,'editing switches back to the clean original');
+await reopened.destroy();
 await exportedTask.destroy();await a.destroy();await b.destroy();
 console.log('PASS: replacement creation, comment form, PDF comment export, strikethrough selection data, multiline rendering, undo, erase, persistence/reopen, old highlights, and real PDF export on cropped pages at 0/90/180/270 degrees');

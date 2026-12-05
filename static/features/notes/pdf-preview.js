@@ -52,8 +52,7 @@
     const element = document.createElement('section'), status = document.createElement('p'), pdfSlot = document.createElement('div');
     element.className = 'note-pdf-preview'; status.className = 'note-pdf-status'; status.setAttribute('role','status');
     pdfSlot.className = 'note-pdf-viewer'; element.append(status,pdfSlot);
-    let viewer = null, base = null, closed = false, generation = 0, text = '', loading = Promise.resolve(), painting = Promise.resolve(), lastPaint = '', originalMarks = [], request;
-    const reviewWrites = new WeakSet();
+    let viewer = null, base = null, closed = false, generation = 0, text = '', loading = Promise.resolve(), painting = Promise.resolve(), lastPaint = '', request;
     const canvas = document.createElement('canvas'), measurement = canvas.getContext('2d'), pageCache = new Map(), quoteLines = new WeakMap();
     /** Route an overlay's color edit back to the exact source line in the note.
      * @pre Live overlay and unchanged note snapshot. @post One undoable note edit.
@@ -110,45 +109,30 @@
         overlays.push(overlay);
       }
       if (closed || active !== viewer || revision !== generation || snapshot !== text || session !== context.session) return;
-      active.setMarks([...originalMarks,...overlays]);
+      active.setQuoteOverlays(overlays);
       const contextOnly = [...groups.values()].filter(refs=>refs.every(ref=>ref.kind==='context')).length;
       const counts = marked.size + ' of ' + groups.size + ' quote' + (groups.size===1?'':'s') + ' marked'
         + (contextOnly ? ' · ' + contextOnly + ' context-only (not verbatim)' : '')
         + (missing.length ? ' · No unique text match on PDF page(s) ' + [...new Set(missing)].join(', ') + '.' : '');
-      status.textContent = [request?.name, groups.size || !request?.name ? counts : ''].filter(Boolean).join(' · ');
+      status.title = status.textContent = [request?.name, groups.size ? counts : ''].filter(Boolean).join(' · ') || 'Source PDF';
     }
     /** Queue one paint for the latest note snapshot after loading.
      * @pre Live controller. @post Extraction is serialized; stale revisions cannot paint.
      * @throws {void} Background failures are shown without discarding note edits.
      */
     function queuePaint() {
-      painting = painting.catch(()=>{}).then(()=>loading).then(paint).catch(error=>{ if (!closed) status.textContent = error.message; });
+      painting = painting.catch(()=>{}).then(()=>loading).then(paint).catch(error=>{ if (!closed) status.title = status.textContent = error.message; });
       return painting;
     }
-    /** Supply review colors for an active PDF's saved comment highlight.
-     * @pre Saved review and authenticated writer. @post Merges one color change by ID.
-     * @throws {Error} Conflicting or stale review edits reach the popup's Tool boundary.
+    /** Finish pending annotation saves before the pane or document is replaced.
+     * @pre The viewer may have unsaved PDF edits. @post Successful writes finish before navigation.
+     * @returns {Promise<void>} @throws {Error} Failed writes leave the current viewer available.
      */
-    function reviewRecolor(mark, active, writer, revision) {
-      if (!writer || !mark.comments.length || !originalMarks.includes(mark)) return null;
-      return {caption:' · PDF review',colors:context.pdfSourceColors.highlight_colors,
-        apply:async color => {
-          if (closed || revision !== generation) throw new Error('Reopen the PDF highlight to change its color.');
-          if (reviewWrites.has(active)) throw new Error('A PDF color change is being saved. Try again once it finishes.');
-          const before = active.savedAnn;
-          if (!before.highlights.some(item => item.id === mark.id)) throw new Error('The PDF highlight was removed.');
-          const highlights = before.highlights.map(item => item.id === mark.id ? {...item,color} : item);
-          reviewWrites.add(active);
-          try {
-            const saved = await writer({...before,highlights,base:before});
-            if (closed || revision !== generation) return;
-            active.loadAnnotationSnapshot(saved);
-            originalMarks = [...active.ann.highlights];
-            await queuePaint();
-          } finally { reviewWrites.delete(active); }
-        }};
+    async function flush() {
+      if (viewer && !(await viewer.flush())) throw new Error('PDF annotations could not be saved. The PDF is still open.');
     }
-    return {id:'note-pdf',label:'Source PDF',viewLabels:{edit:'Notes',split:'Both',preview:'PDF'},element,
+    return {id:'note-pdf',label:'Source PDF',viewLabels:{edit:'Notes',split:'Both',preview:'PDF'},element, flush,
+      get unsaved() { return !!(viewer?.dirty || viewer?.savePromise || viewer?.exportPromise); },
       /** Attach another project buffer while retaining PDF, zoom and scroll.
        * @pre Same project host and live controller. @post Old note color callbacks cannot edit the new buffer.
        * @throws {void} Paint errors stay within the preview status boundary.
@@ -172,26 +156,34 @@
         const source = window.NoteSources.parse(target.href);
         if (!source || closed) throw new Error('Choose a valid PDF source.');
         if (base !== source.base) {
+          if (this.unsaved) await flush();
+          if (closed || request !== target) return;
           const previous = viewer, previousLoading = loading, revision = ++generation;
-          base = source.base; pageCache.clear(); originalMarks = [];
-          let reviewWriter;
-          const writer = context.pdfReviewWriter?.(base).catch(() => null);
-          viewer = new window.PdfAnnotator({pdfUrl:base+'/original',annUrl:base+'/annotations',colors:context.pdfSourceColors,
-            readOnly:true,readOnlyLabel:'Quote context',alignBars:false,
-            markRecolor:mark => markRecolor(mark,revision) || reviewRecolor(mark,active,reviewWriter,revision)});
-          const active = viewer; pdfSlot.replaceChildren(active.root); status.textContent = 'Loading source PDF…';
-          Promise.resolve(previousLoading).finally(()=>previous?.destroy()).catch(()=>{});
-          loading = active.open().then(async ()=>{
-            reviewWriter = await writer;
+          const pdfBase = source.base;
+          base = pdfBase; viewer = null; pageCache.clear();
+          element.prepend(status); pdfSlot.replaceChildren(); status.title = status.textContent = 'Loading source PDF…';
+          Promise.resolve(previousLoading).catch(()=>{}).then(()=>previous?.destroy()).catch(()=>{});
+          loading = (async () => {
+            const options = context.pdfReviewOptions ? await context.pdfReviewOptions(pdfBase) : null;
             if (closed || revision !== generation) return;
-            if (!active.doc) throw new Error('Could not open the source PDF.');
-            originalMarks = [...active.ann.highlights];
+            const active = new window.PdfAnnotator({...options, pdfUrl:pdfBase+'/original',annUrl:pdfBase+'/annotations',
+              toolbarHeading:status,colors:context.pdfSourceColors,readOnly:options?.readOnly ?? !options,readOnlyLabel:'Read only',alignBars:false,
+              markRecolor:mark => markRecolor(mark,revision)});
+            viewer = active; pdfSlot.replaceChildren(active.root);
+            await active.open();
+            if (!closed && revision === generation && !active.doc) throw new Error('Could not open the source PDF.');
+          })().catch(error => {
+            if (!closed && revision === generation) { base = null; status.title = status.textContent = error.message; }
+            throw error;
           });
         }
-        const active = viewer, revision = generation;
-        await loading; text = context.session.getText(); await queuePaint();
-        if (closed || active !== viewer || revision !== generation || request !== target) return;
-        const mark = active.ann.highlights.find(mark=>mark.id.startsWith('note-source-') && mark.page===source.page && window.NoteSources.normalize(mark.text)===window.NoteSources.normalize(target.reference?.match || source.match || target.reference?.quote || ''));
+        const revision = generation;
+        await loading;
+        if (closed || revision !== generation || request !== target) return;
+        const active = viewer;
+        text = context.session.getText(); await queuePaint();
+        if (closed || revision !== generation || request !== target) return;
+        const mark = active.quoteOverlays.find(mark=>mark.page===source.page && window.NoteSources.normalize(mark.text)===window.NoteSources.normalize(target.reference?.match || source.match || target.reference?.quote || ''));
         if (mark) active.scrollToRect(source.page,mark.rects[0].y,'instant'); else active.goToPage(source.page);
       },
       /** Release viewer/worker after in-flight loading and extraction settle.

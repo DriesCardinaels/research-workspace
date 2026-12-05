@@ -49,13 +49,14 @@
    * @post Returns source for one native edit; bold markers never count as italic.
    * @throws {Error} Lexer failure. Related: inline note Tools.
    */
-  function toggleInlineLayer(text, delimiter, wrap = true) {
+  function toggleInlineLayer(text, delimiter, wrap = true, mode = 'toggle') {
     const target = {'**':'strong','*':'em','~~':'del','`':'codespan'}[delimiter];
     if (target) {
       let tokens = window.marked.Lexer.lexInline(text,inlineParser.defaults), offset = 0;
       while (tokens.length === 1) {
         const token = tokens[0];
         if (token.type === target) {
+          if (mode === 'apply') return text;
           const width = target === 'codespan' ? token.raw.match(/^`+/)[0].length : delimiter.length;
           const end = offset + token.raw.length;
           return text.slice(0,offset) + text.slice(offset + width,end - width) + text.slice(end);
@@ -66,31 +67,32 @@
       }
     }
     const end = delimiter === '“' ? '”' : delimiter;
-    if (delimiter === '“' && text.startsWith(delimiter) && text.endsWith(end) && text.length >= 2) return text.slice(1,-1);
-    return wrap ? delimiter + (text || 'text') + end : text;
+    if (delimiter === '“' && text.startsWith(delimiter) && text.endsWith(end) && text.length >= 2)
+      return mode === 'apply' ? text : text.slice(1,-1);
+    return wrap && mode !== 'remove' ? delimiter + (text || 'text') + end : text;
   }
   /** Format selected text while preserving ATX headings and line endings.
    * @pre The caller indicates whether the first selected character starts its source line.
    * @post Heading markers stay outside the inline formatting.
    * @throws {Error} Lexer failure. Related: API note inline actions.
    */
-  function toggleFormat(text, delimiter, startsLine = true) {
+  function toggleFormat(text, delimiter, startsLine = true, mode = 'toggle') {
     const emphasis = ['**','*','~~'].includes(delimiter);
     const lines = text.split(/(\r\n|\n)/);
     const prefixes = lines.map((line,index) => (index || startsLine) ? line.match(headingPrefix)?.[0] || '' : '');
     const hasHeading = prefixes.some(Boolean);
-    if (!text || (!emphasis && !hasHeading)) return toggleInlineLayer(text,delimiter);
+    if (!text || (!emphasis && !hasHeading)) return toggleInlineLayer(text,delimiter,true,mode);
     if (lines.length > 1 && !hasHeading) {
       const content = text.trim(), start = text.length - text.trimStart().length;
       // Older notes can have one layer around the entire selection.
       const unwrapped = toggleInlineLayer(content,delimiter,false);
-      if (unwrapped !== content) return text.slice(0,start) + unwrapped + text.slice(start + content.length);
+      if (unwrapped !== content) return mode === 'apply' ? text : text.slice(0,start) + unwrapped + text.slice(start + content.length);
     }
     return lines.map((line,index) => {
       const prefix = prefixes[index], body = line.slice(prefix.length), content = body.trim();
       if (!content) return line;
       const start = line.length - body.trimStart().length;
-      return line.slice(0,start) + toggleInlineLayer(content,delimiter) + line.slice(start + content.length);
+      return line.slice(0,start) + toggleInlineLayer(content,delimiter,true,mode) + line.slice(start + content.length);
     }).join('');
   }
   /** Describe supported Markdown without changing the source.
@@ -194,11 +196,9 @@
         if (this.disposed || doc.getValue() !== snapshot || at.line !== current.line || at.ch !== current.ch) {
           throw new Error('The note changed. Reopen the picker.');
         }
-        const line = doc.getLine(at.line);
-        const before = at.ch && !/\s/.test(line[at.ch - 1]) ? ' ' : '';
-        const after = at.ch < line.length && !/\s/.test(line[at.ch]) ? ' ' : '';
-        doc.replaceRange(before + link + after,at,at,'note-file-link');
-        doc.setCursor({line:at.line,ch:at.ch + before.length + link.length + after.length});
+        const edit = window.NoteSources.insertLinkEdit(snapshot, doc.indexFromPos(at), link);
+        doc.replaceRange(edit.insert,at,at,'note-file-link');
+        doc.setCursor(doc.posFromIndex(edit.from + edit.insert.length));
       };
     }
     /** Capture clipboard images at the native paste boundary in either note mode.
@@ -456,18 +456,39 @@
   ];
   for (const [id,label,icon,delimiter,shortcut] of inlineTools) registry.contribute('notes.tools', {
     id:'notes.'+id,label,icon,shortcut,info:label+' — format selected text',
+    content: { fileTypes: ['text'], notes: true, options: ['mode'] },
     /** Wrap or unwrap selected plain text as one native undo step.
      * @pre Active text session. @post Markdown is stored literally; CRLF survives.
      * @throws {Error} Session failure reaches host dispatcher.
      */
-    execute:({session,writingView}) => {
+    execute:({session,writingView,options}) => {
       writingView?.selectInlineFormat();
-      const selected = session.getSelection(), replacement = toggleFormat(selected,delimiter,session.selectionStartsLine());
+      const selected = session.getSelection(), replacement = toggleFormat(selected,delimiter,session.selectionStartsLine(),options?.mode);
       if (replacement !== selected) session.replaceSelection(replacement);
     },
   });
   registry.contributeGroup('notes.tools', {id:'notes.headings',label:'Headings',icon:'mdHeading'});
   registry.contributeGroup('notes.tools', {id:'notes.lists',label:'Lists',icon:'mdBulletList'});
+  /** Format complete note lines in a single edit, retaining their native delimiters.
+   * @param {object} session Text capabilities. @param {string} prefix Requested block marker.
+   * @param {boolean} numbered Whether to generate consecutive markers. @param {string} mode Operation.
+   * @pre Editable note and valid mode. @post Exactly one line transformation is requested.
+   * @returns {void} Nothing. @throws {Error} Session failure.
+   */
+  function formatBlock(session, prefix, numbered, mode) {
+    let index = 0;
+    session.transformLines(line => {
+      const current = numbered ? (++index) + '. ' : prefix;
+      const content = line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-+*]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, '');
+      if (!current) return content;
+      if (mode === 'remove' || (mode !== 'apply' && line.startsWith(current)))
+        return line.startsWith(current) ? line.slice(current.length) : line;
+      return current + content;
+    });
+  }
+  window.EditorTools.registerContentAction({id:'notes.paragraph',label:'Paragraph',fileTypes:['text'],notes:true,options:['mode'],
+    execute:({session,options})=>formatBlock(session,'',false,options?.mode),
+  });
   for (const [id,label,icon,prefix,group] of [
     ['title','Title','mdHeading1','# ','notes.headings'], ['heading','Heading','mdHeading2','## ','notes.headings'],
     ['subheading','Subheading','mdHeading3','### ','notes.headings'], ['bullet','Bulleted list','mdBulletList','- ','notes.lists'],
@@ -475,18 +496,12 @@
     ['quote','Block quote','blockQuote','> ',null],
   ]) registry.contribute('notes.tools', {
     id:'notes.'+id,label,icon,showText:!!group,
+    content: { fileTypes: ['text'], notes: true, options: ['mode'] },
     /** Toggle block syntax on whole selected lines in a single native edit.
      * @pre Active text session. @post Newline style and undo history survive.
      * @throws {Error} Session failure reaches host dispatcher.
      */
-    execute:({session}) => {
-      let index = 0;
-      session.transformLines(line => {
-        const current = id === 'number' ? (++index) + '. ' : prefix;
-        if (line.startsWith(current)) return line.slice(current.length);
-        return current + line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-+*]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, '');
-      });
-    },
+    execute:({session,options}) => formatBlock(session,prefix,id === 'number',options?.mode),
   }, {group});
   registry.contribute('notes.tools', {
     id:'notes.source',label:'Raw Markdown',info:'Toggle raw Markdown source',icon:'code',

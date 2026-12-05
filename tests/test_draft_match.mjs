@@ -1,6 +1,8 @@
 // Draft mark placement: LaTeX words vs PDF text items. Run: node tests/test_draft_match.mjs
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import vm from 'node:vm';
+import { productionModule } from './support/browser-runtime.mjs';
 const require = createRequire(import.meta.url);
 const { latexWords, latexWordPositions, sourceRange, selectionWords, pageWords, findSpan, pickOccurrence, floats, floatOutsideCaption } = require('../static/draft.js');
 
@@ -76,5 +78,39 @@ assert.equal(floatOutsideCaption(fig, at('Rest'), at('Rest') + 4), null);
 assert.equal(floatOutsideCaption(fig, at('Text before'), at('Text before') + 4), null);
 assert.equal(floatOutsideCaption(fig, at('After'), at('After') + 5), null);
 assert.equal(floats('\\begin{table}\\caption{T}').length, 0); // unclosed: ignored
+
+// Workspace regression: bibliography review marks cannot claim matching words in the paper.
+const window = { DraftMatch: require('../static/draft.js') };
+const context = vm.createContext({ window, document: { createElement: () => ({ append() {} }) } });
+for (const name of ['toolbar', 'workspace']) vm.runInContext(productionModule(name), context);
+const workspace = new window.Workspace({});
+workspace.showChanges = true;
+workspace.hints = new Map();
+workspace.status = {
+  changes: [{ id: 'bib-change', file: 'bibliography/references.bib', line: 23, kind: 'replaced', old: 'Estimates', new: 'estimates' }],
+  notes: [
+    { id: 'bib-note', file: 'bibliography/extra.BIB', line: 5, status: 'open', quote: 'estimates', comments: [] },
+    { id: 'tex-note', file: 'main.tex', line: 9, status: 'open', quote: 'laser return', comments: [] },
+  ],
+};
+const requests = [];
+workspace.api = async path => {
+  requests.push(path);
+  if (path.startsWith('/synctex/')) return [];
+  return { text: 'These records include error estimates or laser return counts.' };
+};
+let drawn;
+workspace.pdf = {
+  pages: [{ num: 1, base: {}, page: { getTextContent: async () => ({ items: [
+    { str: 'These records include error estimates or laser return counts.', width: 340, transform: [10, 0, 0, 10, 20, 50] },
+  ] }) } }],
+  pdfjs: { Util: { transform: (_, transform) => transform } },
+  setMarks: marks => { drawn = Array.from(marks, mark => mark.id); },
+};
+await workspace.placeMarks();
+assert.deepEqual(drawn, ['note-tex-note'], 'only TeX review marks appear on the PDF');
+assert.ok(requests.every(path => path.includes('main.tex')), 'bibliography marks cannot trigger PDF source lookup');
+assert.equal(workspace.markedChanges().length, 1, 'bibliography change remains available for source review');
+assert.equal(workspace.visibleNotes().length, 2, 'bibliography comment remains available for source review');
 
 console.log('PASS: PDF selection to source range; double-click word choice; LaTeX words, PDF words (hyphens, ligatures, citations), span search with context, removals; floats and captions');
