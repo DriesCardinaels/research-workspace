@@ -99,7 +99,11 @@ async function removeProject(item) {
  * Storage denial is harmless; actual source and annotations are saved by their editors. */
 function rememberFile(){
   if(project && textView){
-    try{localStorage.setItem('pdf-editor.open:'+project.folder,JSON.stringify({text:true,file:textView.file,source_document:textView.sourceDocument,name:textView.file,openedAt:Date.now()}));}catch{}
+    try{
+      const key='pdf-editor.open:'+project.folder;
+      if(textView.file)localStorage.setItem(key,JSON.stringify({text:true,file:textView.file,source_document:textView.sourceDocument,name:textView.file,openedAt:Date.now()}));
+      else localStorage.removeItem(key);
+    }catch{}
     return;
   }
   if(!project||!current)return;
@@ -422,6 +426,35 @@ async function openRepository(){
 }
 
 let explorerController, importDestination=null;
+/** Find the editor that can build an explorer source target.
+ * @param {object} target Exact file action target. @pre Target came from the project tree.
+ * @post No tab activation or navigation. @returns {Workspace|null} Matching source workspace.
+ * @throws {void} None.
+ */
+function sourceWorkspaceFor(target){
+  if(project?.id!==target.project)return null;
+  if(target.scope==='linked')return current?.id===target.sourceDocument?draftView:null;
+  return independentEditorKind==='standalone-source'?textView:null;
+}
+
+/** Compile the exact tree file using the same source workspace operation as a tab.
+ * @param {object} target Project, source root and editor-relative path.
+ * @pre Explorer action authorized the project and resolved a compile-capable file.
+ * @post Existing matching tabs can compile without activation. Opening a file uses normal save guards.
+ * @returns {Promise<void>} Build completion. @throws {Error} Stale target, save or open failure.
+ */
+async function compileTreeFile(target){
+  const item=project;
+  if(item?.id!==target.project)throw new Error('The active project changed.');
+  let workspace=sourceWorkspaceFor(target), tab=workspace?.getTabTarget(target.file);
+  if(!tab){
+    await openSourceTreeFile(item,{path:target.file,name:target.file.split('/').at(-1)},target.sourceDocument,{buildOnOpen:false});
+    workspace=sourceWorkspaceFor(target);tab=workspace?.getTabTarget(target.file);
+  }
+  if(!tab||tab.scope!==target.scope||tab.sourceDocument!==target.sourceDocument)throw new Error('The selected source file is no longer open.');
+  return workspace.compileTab(tab);
+}
+
 /** Create the explorer through public application save, creation and refresh boundaries.
  * @pre Browser explorer module loaded. @post Controller shared across tree redraws.
  * @return {ProjectExplorer} Controller. @throws {Error} Mutations propagate to action().
@@ -429,6 +462,8 @@ let explorerController, importDestination=null;
 function projectExplorer(){
   if(explorerController)return explorerController;
   explorerController=new globalThis.ProjectExplorer({
+    isCurrent:entry=>project?.id===entry.project,
+    compile:compileTreeFile,buildTarget:target=>sourceWorkspaceFor(target)?.buildTarget,
     action,select:entry=>{importDestination={project:entry.project,parent:entry.path,source_document:entry.owner};},
     import:(entry,files)=>{
       if(project?.id!==entry.project)throw new Error('The active project changed.');
@@ -443,9 +478,12 @@ function projectExplorer(){
     change:async(entry,operation,destination)=>{
       if(project?.id!==entry.project)throw new Error('The active project changed.');
       await flush();if(draftView?.unsaved)await draftView.saveAll();
+      if(project?.id!==entry.project)throw new Error('The active project changed.');
       if(textView?.unsaved||draftView?.unsaved)throw new Error('Save pending edits before changing files.');
       // Freeze/destroy source adapters before paths change so autosave cannot recreate old paths.
-      await leaveDeskFile();deskView='project';renderProjects();renderProjectOverview();
+      await leaveDeskFile();
+      if(project?.id!==entry.project)throw new Error('The active project changed.');
+      deskView='project';renderProjects();renderProjectOverview();
       const result=await api(`/api/projects/${entry.project}/entries`,{method:'PATCH',body:JSON.stringify({path:entry.path,operation,destination:operation==='move'?destination:undefined,source_document:entry.owner,document:entry.document})});
       try{localStorage.removeItem('pdf-editor.open:'+project.folder);}catch{}
       await refresh();renderProjects();renderProjectOverview();
@@ -571,7 +609,8 @@ function appendTree(parent,entries,item,key,owner){
       if(globalThis.ProjectExplorer&&entry.kind==='file'&&entry.path){
         const row=node('div',null,'explorer-file-row');row.append(button);parent.append(row);
         // A locally scanned linked file still has a project-relative disk path.
-        projectExplorer().bind(button,{project:item.id,path:entry.path,name:entry.name,owner:owner||null,folder:false});
+        projectExplorer().bind(button,{project:item.id,path:entry.path,name:entry.name,owner:owner||null,
+          sourcePath:entry.source_path,sourceDocument:documentId||null,folder:false});
       }else if(globalThis.ProjectExplorer&&entry.kind==='pdf'&&documentId){
         const row=node('div',null,'explorer-file-row');row.append(button);parent.append(row);
         projectExplorer().bind(button,{project:item.id,path:entry.path||entry.name,name:entry.name,owner:null,document:documentId,folder:false});
@@ -619,10 +658,11 @@ async function openPdfTreeFile(item,entry,owner){
 }
 /** Open standalone source directly or reuse its existing linked review workspace.
  * @param {object} item Project. @param {object} entry Source file. @param {string} owner Paper id.
+ * @param {object} options Linked workspace opening behavior.
  * @pre Source provider selected. @post Existing buffers and review semantics are retained.
  * @return {Promise<void>} Completion. @throws {Error} Source read, save or navigation failure.
  */
-async function openSourceTreeFile(item,entry,owner){
+async function openSourceTreeFile(item,entry,owner,options={}){
     if(!owner)return openTextTreeFile(item,entry,null,options=>new Workspace({ ...options, sourceSession:new LatexSourceSession(options), colors, token, action, download:downloadSourceFile, onLinked:async result=>{
       await refresh();await openDocument(result.document);
       if(draftView){await draftView.openFile(result.file);if(result.view)draftView.setView(result.view);}
@@ -630,7 +670,7 @@ async function openSourceTreeFile(item,entry,owner){
     }}),'standalone-source');
     if(project?.id!==item.id)await choose(item.folder,false);
     if(textView){await flush();await closeDraft();}
-    if(current?.id!==owner||!draftView)await openDocument({id:owner});
+    if(current?.id!==owner||!draftView)await openDocument({id:owner},options);
     if(!draftView?.status?.linked)throw new Error('The linked LaTeX source is unavailable.');
     await draftView.openFile(entry.source_path||entry.path);rememberFile();renderProjects();
 }
@@ -644,14 +684,16 @@ async function openSourceTreeFile(item,entry,owner){
 async function openTextTreeFile(item,entry,owner,createSession=options=>new TextWorkspace(options),kind='text'){
   if(project?.id!==item.id)await choose(item.folder,false);
   const file=entry.source_path||entry.path;
-  if(textView&&independentEditorKind===kind){await textView.openFile(file,owner||null);document.getElementById('documentTitle').textContent=file;rememberFile();renderProjects();return;}
+  if(textView&&independentEditorKind===kind){await textView.openFile(file,owner||null);document.getElementById('documentTitle').textContent=textView.file||item.name;rememberFile();renderProjects();return;}
   let sourceRequest=0;
   const candidate=createSession({api,base:'/api/projects/'+project.id,message,capabilities:() => ({
     listProjectSources:async() => (await projectFileCatalog(item)).files,
-    pdfReviewWriter:async pdfBase => {
+    pdfReviewOptions:async pdfBase => {
       const base='/api/projects/'+item.id+'/documents';
-      if(!(await api(base)).some(document=>pdfBase===base+'/'+document.id))return null;
-      return async snapshot => (await api(pdfBase+'/annotations',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(snapshot)})).annotations;
+      if (!pdfBase.startsWith(base+'/')) return null;
+      const document = (await api(pdfBase+'/versions')).find(version => pdfBase===base+'/'+version.id);
+      if (!document) return null;
+      return {readOnly:!document.active, savedPdfUrl:document.exported && !document.export_stale ? pdfBase+'/annotated' : null, headers:{'X-PDF-Token':token}, exportUrl:pdfBase+'/annotated', openExportUrl:pdfBase+'/annotated'};
     },
     openProjectSource:(target,showPdf,isActive) => {
       const request=++sourceRequest;
@@ -662,7 +704,7 @@ async function openTextTreeFile(item,entry,owner,createSession=options=>new Text
     pdfSourceColors:colors,
   }),onFile:()=>{
     if(textView!==candidate)return;
-    document.getElementById('documentTitle').textContent=candidate.file;rememberFile();renderProjects();
+    document.getElementById('documentTitle').textContent=candidate.file||item.name;rememberFile();renderProjects();
   }});
   if(!candidate?.root||!['openFile','saveAll','destroy','reconnect','refreshFromDisk'].every(method=>typeof candidate[method]==='function')){
     candidate?.destroy?.();throw new TypeError('Editor adapters require root, openFile, saveAll, destroy, reconnect and refreshFromDisk');
@@ -841,8 +883,13 @@ async function closeDraft(force=false){
     await view.destroy();draftView=null;
   }finally{view.root.inert=false;}
 }
-// LaTeX workspace (source, PDF, comments). `status` is the draft status when already fetched.
-async function openWorkspace(d,status){
+/** Mount the linked LaTeX editor and PDF after saving the previous view.
+ * @param {object} d Active document. @param {object} status Optional loaded draft status.
+ * @param {object} options Source workspace opening behavior.
+ * @pre Document belongs to the active project. @post Saved work is retained during navigation.
+ * @returns {Promise<void>} Mount completion. @throws {Error} Save, read or mount failure.
+ */
+async function openWorkspace(d,status,options){
   await flush(); await closeDraft();
   await editor?.destroy(); editor=null;
   document.getElementById('links').replaceChildren();
@@ -852,7 +899,7 @@ async function openWorkspace(d,status){
     message,clearError,action,onFile:()=>{rememberFile();renderProjects();},onReview:()=>action(()=>openDocument(current,{review:true})),
     onPromoted:async(next,commit,warning)=>{await closeDraft(true);await refresh();await openDocument(next);message(`Saved the draft as V${next.number} (commit ${commit.slice(0,7)}, not pushed). Change history and resolved comments stay with V${next.number-1}.`+(warning?' '+warning:''),!!warning);}});
   document.getElementById('viewer').replaceChildren(draftView.root);
-  await draftView.open(status);rememberFile();renderProjects();
+  await draftView.open(status,options);rememberFile();renderProjects();
   await draftView.mount({headerSlot:document.getElementById('links')});
 }
 async function choose(folder,restore=false) {
@@ -1117,14 +1164,14 @@ async function openDocument(d,opts={}){
   document.getElementById('documentTitle').title=paperName(d);
   const links=document.getElementById('links'); links.replaceChildren();
   // The latest version of a paper linked to its LaTeX source opens in the workspace.
-  if(d.active&&!opts.review){
+  if(d.active&&!opts.review&&!d.exported){
     let status=null;
     try{status=await api(base+'/draft');}catch{/* not linked or source unavailable: PDF review */}
-    if(status?.linked){library();await documentControls(d,true);return openWorkspace(d,status);}
+    if(status?.linked){library();await documentControls(d,true);return openWorkspace(d,status,opts);}
   }
 
   const exported=node('a','Open saved PDF');exported.href=base+'/annotated';exported.target='_blank';exported.rel='noopener';exported.hidden=!d.exported;exported.id='savedPDF';links.append(exported);
-  editor=new PdfAnnotator({copyIntro:(list)=>reviewIntro(d,list),pdfUrl:base+'/original',annUrl:base+'/annotations',exportUrl:base+'/annotated',openExportUrl:base+'/annotated',colors,readOnly:!d.active,headers:{'X-PDF-Token':token},onSaved:()=>refresh().catch(e=>message(e.message,true)),onExport:()=>{exported.hidden=false;refresh().catch(e=>message(e.message,true));}});
+  editor=new PdfAnnotator({copyIntro:(list)=>reviewIntro(d,list),savedPdfUrl:d.exported && !d.export_stale ? base+'/annotated' : null,pdfUrl:base+'/original',annUrl:base+'/annotations',exportUrl:base+'/annotated',openExportUrl:base+'/annotated',colors,readOnly:!d.active,headers:{'X-PDF-Token':token},onSaved:()=>refresh().catch(e=>message(e.message,true)),onExport:()=>{exported.hidden=false;refresh().catch(e=>message(e.message,true));}});
   document.getElementById('viewer').replaceChildren(editor.root);
   library();await documentControls(d);await editor.open();rememberFile();
   message(d.active?'Marks and comments save automatically. Save PDF updates the shareable annotated copy.':'Viewing an archived version. Its PDF and comments are preserved. Open the latest version from Document actions → Version history to edit.');

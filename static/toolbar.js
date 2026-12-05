@@ -106,7 +106,8 @@
     constructor(definition = null) {
       if (definition) {
         Tool.validate(definition);
-        this.#definition = Object.freeze({ ...definition, presentation: Object.freeze({ ...definition.presentation }) });
+        this.#definition = Object.freeze({ ...definition, presentation: Object.freeze({ ...definition.presentation }),
+          shortcut: Array.isArray(definition.shortcut) ? Object.freeze([...definition.shortcut]) : definition.shortcut });
       }
     }
     /** Read immutable action metadata without exposing mutable implementation state.
@@ -124,12 +125,9 @@
         throw new TypeError('Tools require a non-empty id and label');
       if (typeof definition.execute !== 'function') throw new TypeError('Tools require execute(context)');
       if (definition.showText !== undefined && typeof definition.showText !== 'boolean') throw new TypeError('showText must be boolean');
-      for (const key of ['text', 'info', 'shortcut']) if (definition[key] !== undefined && (typeof definition[key] !== 'string' || !definition[key].trim()))
+      for (const key of ['text', 'info']) if (definition[key] !== undefined && (typeof definition[key] !== 'string' || !definition[key].trim()))
         throw new TypeError(key + ' must be non-empty text');
-      if (definition.shortcut) {
-        const parts = definition.shortcut.toLowerCase().split('+');
-        if (!parts.pop() || parts.some(part => !['mod', 'ctrl/cmd', 'ctrl', 'cmd', 'meta', 'alt', 'shift'].includes(part))) throw new TypeError('Invalid tool shortcut');
-      }
+      if (definition.shortcut !== undefined) Tool.validateShortcuts(definition.shortcut);
       if (!definition.icon && definition.showText !== true) throw new TypeError('Tools without icons must show text');
       const styles = { background: ['transparent', 'soft', 'solid'], emphasis: ['normal', 'primary', 'danger'], size: ['compact', 'normal'] };
       if (definition.presentation !== undefined && (!definition.presentation || typeof definition.presentation !== 'object' || Array.isArray(definition.presentation)))
@@ -139,18 +137,33 @@
       for (const key of ['available', 'enabled', 'state']) if (definition[key] !== undefined && typeof definition[key] !== 'function')
         throw new TypeError(key + ' must be callable');
     }
+    /** Validate one or more shortcut alternatives from an installed action.
+     * @param {string|string[]} shortcut Modifier/key combinations, with Plus for a literal plus.
+     * @pre Action metadata is available. @post Metadata is unchanged.
+     * @returns {void} Nothing. @throws {TypeError} Invalid shortcut.
+     */
+    static validateShortcuts(shortcut) {
+      const shortcuts = Array.isArray(shortcut) ? shortcut : [shortcut];
+      if (!shortcuts.length || shortcuts.some(value => {
+        if (typeof value !== 'string' || !value.trim()) return true;
+        const parts = value.toLowerCase().split('+');
+        return !parts.pop() || parts.some(part => !['mod', 'ctrl/cmd', 'ctrl', 'cmd', 'meta', 'alt', 'shift'].includes(part));
+      })) throw new TypeError('Invalid tool shortcut');
+    }
     /** Match portable shortcut metadata against a keyboard interaction.
-     * @param {string} shortcut Plus-separated modifiers/key; Mod or Ctrl/Cmd is portable.
+     * @param {string|string[]} shortcut Plus-separated modifiers/key or alternatives.
      * @param {KeyboardEvent} event Current event.
+     * @param {boolean} repeat Whether holding a key can repeat the action.
      * @pre Application-authored shortcut. @post Event is unchanged.
      * @return {boolean} Exact modifier/key match. @throws {void} None.
      */
-    static matchesShortcut(shortcut, event) {
-      if (!shortcut || event.isComposing || event.defaultPrevented || event.repeat) return false;
+    static matchesShortcut(shortcut, event, repeat = false) {
+      if (!shortcut || event.isComposing || event.defaultPrevented || (event.repeat && !repeat)) return false;
+      if (Array.isArray(shortcut)) return shortcut.some(choice => Tool.matchesShortcut(choice, event, repeat));
       const parts = shortcut.toLowerCase().split('+'), key = parts.pop();
       const portable = parts.includes('mod') || parts.includes('ctrl/cmd');
       const control = parts.includes('ctrl'), meta = parts.includes('cmd') || parts.includes('meta');
-      return event.key.toLowerCase() === key &&
+      return event.key.toLowerCase() === (key === 'plus' ? '+' : key) &&
         (portable ? !!(event.ctrlKey || event.metaKey) : !!event.ctrlKey === control && !!event.metaKey === meta) &&
         !!event.altKey === parts.includes('alt') && !!event.shiftKey === parts.includes('shift');
     }
@@ -172,7 +185,8 @@
       if (definition.showText) {
         const text = document.createElement('span'); text.textContent = definition.text || definition.label; button.append(text);
       }
-      ToolInfo.apply(button, { label: definition.label, info: (definition.info || definition.label) + (definition.shortcut ? ' (' + definition.shortcut + ')' : '') });
+      const shortcut = [].concat(definition.shortcut || []).join(' or ');
+      ToolInfo.apply(button, { label: definition.label, info: (definition.info || definition.label) + (shortcut ? ' (' + shortcut + ')' : '') });
       Tool.bind(button, this, () => this.#contexts.get(button));
       this.update(button, context);
       return button;
@@ -464,6 +478,59 @@
      */
     dispose() { this.#close(false); this.#mount.dispose(); this.#menu.remove(); }
   }
+  const contentActions = new Map();
+
+  /** Register an action that can operate on a text snapshot without browser state.
+   * @param {object} definition Stable action ID, label, file types, selection/options contract and operation.
+   * @pre The action is installation-owned and has a unique ID.
+   * @post Discovery and execution can use the same immutable definition.
+   * @returns {void} Nothing. @throws {Error} Duplicate or invalid action definition.
+   */
+  function registerContentAction({ id, label, fileTypes, requiresSelection = true, options = [], requiredOptions = [], execute, edit, notes = false }) {
+    if (contentActions.has(id)) throw new Error('Duplicate content action: ' + id);
+    if (!id || !label || !fileTypes?.length || (typeof execute !== 'function' && typeof edit !== 'function'))
+      throw new TypeError('Content actions require file types and a text operation: ' + id);
+    contentActions.set(id, Object.freeze({ id, label, fileTypes: Object.freeze([...fileTypes]),
+      requiresSelection, options: Object.freeze([...options]), requiredOptions: Object.freeze([...requiredOptions]), execute, edit, notes }));
+  }
+
+  /** Transform complete selected lines using native newline and selection boundaries.
+   * @param {string} text Snapshot. @param {number} from,to Ordered UTF-16 offsets.
+   * @param {Function} transform Complete line to replacement text.
+   * @pre The selection has native text offsets. @post Source is unchanged.
+   * @returns {object} Replacement range and text. @throws {TypeError} Invalid line transform or result.
+   */
+  function lineEdit(text, from, to, transform) {
+    if (typeof transform !== 'function') throw new TypeError('Line transformation must be callable');
+    const start = from === 0 ? 0 : text.lastIndexOf('\n', from - 1) + 1;
+    const probe = to > from && text[to - 1] === '\n' ? to - 1 : to;
+    const boundary = text.indexOf('\n', probe);
+    const end = boundary < 0 ? text.length : boundary - (text[boundary - 1] === '\r' ? 1 : 0);
+    const insert = text.slice(start, end).split(/(\r\n|\n)/).map((line, index) => {
+      if (index % 2) return line;
+      const result = transform(line);
+      if (typeof result !== 'string') throw new TypeError('Line transformation must return text');
+      return result;
+    }).join('');
+    return { from: start, to: end, insert };
+  }
+
+  /** Describe one exact file or folder for a contributed action.
+   * @param {object} identity Opaque key, file, disk path, owner, scope and project or project route accessor.
+   * @param {object|null} provider Resolved file type. @param {object} capabilities Host operations.
+   * @pre The host resolved the target and its permissions.
+   * @post The target is immutable. A route accessor follows reconnections of the same workspace.
+   * @returns {object} File action target. @throws {void} None.
+   */
+  function fileActionTarget({ key, file, relativePath = file, sourceDocument = null, scope,
+    document = null, project, base }, provider, capabilities) {
+    return Object.freeze({
+      key, file, relativePath, sourceDocument, scope, document, fileType: provider?.id ?? null,
+      get project() { return project ?? base?.()?.match(/^\/api\/projects\/([^/]+)/)?.[1] ?? null; },
+      capabilities: Object.freeze({ ...provider?.capabilities, ...capabilities }),
+    });
+  }
+
   class ToolRegistry {
     /** Initialize private registration storage.
      * @param {void} none No arguments.
@@ -489,10 +556,12 @@
       if (typeof Type.label !== 'string' || !Type.label.trim()) throw new TypeError('Tool definitions require a non-empty static label');
       if (Type.id !== undefined && (typeof Type.id !== 'string' || !Type.id.trim())) throw new TypeError('Tool id must be non-empty text');
       if (Type.info !== undefined && (typeof Type.info !== 'string' || !Type.info.trim())) throw new TypeError('Tool info must be non-empty text');
+      if (Type.shortcut !== undefined) Tool.validateShortcuts(Type.shortcut);
       if (views !== null && (!Array.isArray(views) || views.some(view => typeof view !== 'string'))) throw new TypeError('Views must be an array of strings');
       if (group !== null && (typeof group !== 'string' || !group.trim())) throw new TypeError('Group id must be non-empty text');
       const entries = this.#areas.get(area) || [];
       if (entries.some(entry => entry.Type === Type || (Type.id !== undefined && entry.Type.id === Type.id))) throw new Error('Tool already registered in ' + area);
+      if (Type.content) registerContentAction({ id: Type.id, label: Type.label, ...Type.content });
       entries.push({ Type, views: views && Object.freeze([...views]), group }); this.#areas.set(area, entries);
       return this;
     }
@@ -505,8 +574,15 @@
     contribute(area, definition, options = {}) {
       Tool.validate(definition);
       if ((this.#areas.get(area) || []).some(entry => entry.Type.id === definition.id)) throw new Error('Tool already registered: ' + definition.id);
-      const frozen = Object.freeze({ ...definition, presentation: Object.freeze({ ...definition.presentation }) });
-      class Action extends Tool { static id = frozen.id; static label = frozen.label; static info = frozen.info; static shortcut = frozen.shortcut; constructor() { super(frozen); } }
+      const available = definition.content ? context => (!context.fileType || contentActions.get(definition.id).fileTypes.includes(context.fileType))
+        && (definition.available?.(context) ?? true) : definition.available;
+      const frozen = Object.freeze({ ...definition, available, presentation: Object.freeze({ ...definition.presentation }),
+        shortcut: Array.isArray(definition.shortcut) ? Object.freeze([...definition.shortcut]) : definition.shortcut });
+      class Action extends Tool {
+        static id = frozen.id; static label = frozen.label; static info = frozen.info; static shortcut = frozen.shortcut;
+        static content = frozen.content && { execute: frozen.execute, ...frozen.content }; static shortcutRepeat = frozen.shortcutRepeat;
+        constructor() { super(frozen); }
+      }
       return this.register(area, Action, options);
     }
     /** Add an icon-only dropdown for Tools in the same area or a dedicated child area.
@@ -537,28 +613,32 @@
       return new entry.Type().invoke(context);
     }
     /** Mount a snapshot of the area's tools.
-     * @param {string} area Registered toolbar area; an empty area is allowed.
+     * @param {string|string[]} area One area or ordered areas; empty areas are allowed.
      * @param {object} context Public owner interface and current view.
      * @param {string} label Accessible toolbar label.
-     * @param {object} options Group placement to mount, if any.
+     * @param {object} options Group placement and whether controls belong to a menu.
      * @pre Registered owner controls are initialized.
      * @post Stable nodes are created; refresh(nextContext) updates visibility/state without recreating tools.
-     * @return {object} Element and refresh function; tool instances and registrations remain private.
+     * @return {object} Element, refresh, shortcut dispatch and disposal; tool instances remain private.
      * @throws {TypeError|Error} Invalid controls or tool construction, capability or update failures.
      */
-    mount(area, context, label, { group = null } = {}) {
+    mount(area, context, label, { group = null, menu = false } = {}) {
       const element = document.createElement('div');
       element.className = 'editor-toolbar'; element.setAttribute('role', 'group');
       element.setAttribute('aria-label', label);
-      const items = (this.#areas.get(area) || []).filter(entry => entry.group === group).map(({ Type, views }) => {
+      const areas = Array.isArray(area) ? area : [area];
+      const items = areas.flatMap(id => this.#areas.get(id) || []).filter(entry => entry.group === group).map(({ Type, views }) => {
         const tool = new Type(), wrapper = document.createElement('div');
         const control = tool.create(context);
         if (!control || typeof control !== 'object') throw new TypeError('Tool.create must return a DOM control');
+        if (menu) control.setAttribute('role', 'menuitem');
         wrapper.className = 'toolbar-item'; wrapper.append(control); element.append(wrapper);
         if (!toolIdentities.has(control)) toolIdentities.set(control, tool);
         return { tool, wrapper, views, control, Type };
       });
+      let current = context, disposed = false;
       const refresh = next => {
+        current = next;
         for (const { tool, wrapper, views, control, Type } of items) {
           wrapper.hidden = !!(views && !views.includes(next.view)) || !tool.available(next);
           tool.update(control, next);
@@ -568,14 +648,23 @@
       };
       refresh(context);
       const keyTarget = context.keyTarget;
-      const keydown = event => {
-        const item = items.find(({ Type, wrapper }) => !wrapper.hidden && Tool.matchesShortcut(Type.shortcut, event));
-        if (!item) return;
+      /** Route a matching keyboard event through the same bound control as a click.
+       * @param {KeyboardEvent} event Shortcut candidate. @pre Host permits input routing.
+       * @post Matching visible actions reserve the key; enabled ones execute.
+       * @returns {boolean} Whether a visible action matched. @throws {Error} Action boundary failure.
+       */
+      const activateShortcut = event => {
+        if (disposed) return false;
+        const item = items.find(({ Type, wrapper, tool }) => !wrapper.hidden &&
+          Tool.matchesShortcut(Type.shortcut, event, Type.shortcutRepeat) && tool.available(current));
+        if (!item) return false;
         event.preventDefault(); event.stopPropagation(); if (!item.control.disabled) Tool.activate(item.control, event);
+        return true;
       };
-      if (keyTarget && items.some(({ Type }) => Type.shortcut)) keyTarget.addEventListener('keydown', keydown);
-      return { element, refresh, dispose() {
-        keyTarget?.removeEventListener?.('keydown', keydown);
+      if (keyTarget && items.some(({ Type }) => Type.shortcut)) keyTarget.addEventListener('keydown', activateShortcut);
+      return { element, refresh, activateShortcut, dispose() {
+        disposed = true;
+        keyTarget?.removeEventListener?.('keydown', activateShortcut);
         for (const { tool, control } of items) { tool.dispose?.(control); Tool.unbind(control); }
         element.remove?.();
       } };
@@ -595,6 +684,7 @@
       if (!command || !['id', 'name', 'label', 'icon', 'group'].every(key => typeof command[key] === 'string' && command[key].trim()) || typeof command.execute !== 'function')
         throw new TypeError('Source commands require id, name, label, icon, group and execute');
       if (this.#commands.has(command.id)) throw new Error('Source command already registered: ' + command.id);
+      if (command.content) registerContentAction({ id: 'source.' + command.id, label: command.name, ...command.content });
       this.#commands.set(command.id, Object.freeze({ ...command }));
       const definition = this.#commands.get(command.id);
       class SourceCommandTool extends Tool {
@@ -642,8 +732,8 @@
     static select = (_owner, file) => [file];
     static includePinned = false;
     /** Create an independently registered tab-closing action.
-     * @param {object} context Owner, clicked file and dismiss callback.
-     * @pre Owner implements getOpenTabs, closeTabs and run.
+     * @param {object} context Owner, exact tab target and dismiss callback.
+     * @pre Mounted through the shared tab action context.
      * @post Menu button dispatches through the public batch-close boundary.
      * @return {HTMLButtonElement} Menu item.
      * @throws {Error} DOM creation failures propagate to the menu boundary.
@@ -656,20 +746,25 @@
       return button;
     }
     /** Close the selected tabs through the public save/confirmation operation.
-     * @param {object} context Owner, file and dismissal operation.
+     * @param {object} context Owner, target and dismissal operation.
      * @pre Tab menu is active. @post Eligible tabs close or cancellation preserves them.
      * @return {*} Close result. @throws {Error} Owner failure.
      */
-    execute({ owner, file, dismiss }) { dismiss(); return owner.closeTabs(this.constructor.select(owner, file), { includePinned: this.constructor.includePinned }); }
+    execute({ owner, target, dismiss }) {
+      dismiss();
+      return owner.closeTabs(this.constructor.select(owner, target.key), { includePinned: this.constructor.includePinned });
+    }
     /** Disable actions with no eligible tabs.
-     * @param {HTMLButtonElement} button Menu item. @param {object} context Public owner and file.
+     * @param {HTMLButtonElement} button Menu item. @param {object} context Public owner and target.
      * @pre Selection function is initialized. @post Disabled state reflects close eligibility.
      * @return {void} Nothing. @throws {Error} Selection failures propagate.
      */
-    update(button, { owner, file }) {
-      button.disabled = !this.constructor.select(owner, file).some(f => this.constructor.includePinned || !owner.isTabPinned(f));
+    update(button, { owner, target }) {
+      button.disabled = !this.constructor.select(owner, target.key).some(key => this.constructor.includePinned || !owner.isTabPinned(key));
     }
   }
   const registry = new ToolRegistry();
-  window.EditorTools = Object.freeze({ Tool, ToolInfo, ControlTool, ToolRegistry, TabCloseTool, ToolbarIconSet, icons, SourceCommandRegistry, sourceCommands: new SourceCommandRegistry(), registry });
+  window.EditorTools = Object.freeze({ Tool, ToolInfo, ControlTool, ToolRegistry, TabCloseTool, ToolbarIconSet, icons, SourceCommandRegistry, sourceCommands: new SourceCommandRegistry(), registry,
+    registerContentAction, lineEdit, fileActionTarget, contentActions: () => [...contentActions.values()],
+  });
 })();

@@ -2,7 +2,6 @@ import {adoptBuffer} from './support/source-buffers.mjs';
 import {productionModule} from './support/browser-runtime.mjs';
 // Tab activation, close protection and neighbor selection through public workspace methods.
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 class Element {
   /** @param {string} tag Tag name. @pre Valid tag. @post Empty node.
@@ -44,8 +43,11 @@ class Element {
   /** @param {string} selector Enabled-button selector. @pre Tree exists. @post No change.
    * @return {Element[]} Enabled buttons. @throws {void} None. */
   querySelectorAll(selector) {
-    assert.equal(selector,'button:not(:disabled)');
-    return this.children.flatMap(child=>[...(child.tag==='button'&&!child.disabled?[child]:[]),...child.querySelectorAll(selector)]);
+    const visibleOnly=selector==='button:not(:disabled):not([hidden], [hidden] *)';
+    assert(visibleOnly || selector==='button:not(:disabled)');
+    return this.children.filter(child=>!visibleOnly || !child.hidden).flatMap(child=>[
+      ...(child.tag==='button'&&!child.disabled?[child]:[]),...child.querySelectorAll(selector),
+    ]);
   }
   /** @param {string} selector Enabled-button selector. @pre Tree exists. @post No change.
    * @return {Element|undefined} First match. @throws {void} None. */
@@ -57,8 +59,8 @@ const document={createElement:tag=>new Element(tag),activeElement:null,
   addEventListener:(name,fn)=>listeners.set(name,fn),
   removeEventListener:(name,fn)=>{if(listeners.get(name)===fn)listeners.delete(name);}};
 const window={DraftMatch:{},innerWidth:800,innerHeight:600};
-const context=vm.createContext({window,document});
-for (const file of ['toolbar','workspace']) vm.runInContext(productionModule(file), context);
+const context=vm.createContext({window,document,clearTimeout});
+for (const file of ['toolbar','file-types','workspace']) vm.runInContext(productionModule(file), context);
 const ws=new window.Workspace({action:fn=>fn()});
 ws.tabs.push('main.tex','introduction.tex','references.bib');
 ws.tabBar=new Element('div'); ws.file='main.tex';
@@ -77,7 +79,7 @@ assert.deepEqual(labels(),original,'pinning retains order');
 assert.equal(ws.tabBar.children[1].children.length,2,'pinned tab has unpin and no close');
 await ws.closeTab('introduction.tex');
 assert.deepEqual(Array.from(ws.tabs),original,'public close protects pinned tabs');
-ws.tabBar.children[1].children[1].events.click();
+await ws.tabBar.children[1].children[1].events.click();
 assert.equal(ws.isTabPinned('introduction.tex'),false);
 assert.equal(ws.tabBar.children[1].children.length,2);
 assert.equal(ws.tabBar.children[1].children.some(e=>e.className==='ws-tab-pin'),false,'unpin icon click restores close control');
@@ -94,19 +96,22 @@ console.log('PASS: stable tab order, pin/unpin controls, protected close and adj
  * @param {void} none No arguments. @pre VM initialized. @post New independent tab fixture.
  * @return {Workspace} Workspace. @throws {Error} Fixture construction failure. */
 function fixture() {
-  const owner=new window.Workspace({action:fn=>fn()});
+  const owner=new window.Workspace({action:fn=>fn(),doc:{id:'linked-version'}});
   owner.tabs.push('a.tex','b.tex','c.tex','d.tex'); owner.file='b.tex';
   owner.tabBar=new Element('div'); owner.schedulePaper=()=>{}; owner.run=fn=>fn();
   owner.openFile=async file=>{owner.file=file;owner.renderTabs();};
   for(const file of owner.tabs)adoptBuffer(owner,file,{saved:'saved',doc:{getValue:()=>file==='c.tex'?'dirty':'saved'}});
   owner.renderTabs(); return owner;
 }
-/** Mount registered tab menu actions without browser rendering.
+/** Open the normal tab menu and return its registered controls.
  * @param {Workspace} owner Owner. @param {string} file Target tab.
+ * @param {object} options Include the compile contribution when testing builds.
  * @pre Open tab. @post Registry snapshot created.
  * @return {Element[]} Action buttons. @throws {Error} Mount failure. */
-function actions(owner,file) {
-  return window.EditorTools.registry.mount('workspace.tabs',{owner,file,dismiss:()=>{}},'Tabs').element.children.map(e=>e.children[0]);
+function actions(owner,file,{compile = false} = {}) {
+  owner.openTabMenu(file,40,60);
+  return owner.root.children.at(-1).children[0].children.map(row=>row.children[0])
+    .filter(button=>compile || button.attrs['data-tool-id'] !== 'latex.compile-tab');
 }
 let owner=fixture(); owner.setTabPinned('a.tex',true);
 assert.deepEqual(actions(owner,'b.tex').map(e=>e.textContent),['Close','Close Others','Close to the Right','Close Saved','Close Non-Pinned','Close All','Pin']);
@@ -161,7 +166,7 @@ await item.events.click();
 assert.equal(owner.isTabPinned('b.tex'),true,'left click executes pin before menu is disposed');
 assert.equal(menu.removed,true); assert.equal(listeners.size,0,'action removes outside listener');
 owner.openTabMenu('b.tex',40,60); menu=owner.root.children.at(-1);
-const disabled=menu.children[0].children[0].children[0];
+const disabled=menu.children[0].children[1].children[0];
 assert.equal(disabled.disabled,true);
 listeners.get('pointerdown')({target:disabled});
 assert.equal(menu.open,true,'clicking disabled menu item does not dismiss');
@@ -171,3 +176,108 @@ owner.openTabMenu('b.tex',40,60); menu=owner.root.children.at(-1);
 listeners.get('pointerdown')({target:new Element('outside')});
 assert.equal(menu.removed,true);assert.equal(listeners.size,0,'outside click dismisses and cleans listener');
 console.log('PASS: left-pointerdown retains menu until action click; disabled items, Escape and outside dismissal');
+
+let invoked;
+window.EditorTools.registry.contribute('workspace.tabs',{
+  id:'test.inspect-source-tab',label:'Inspect source tab',showText:true,
+  available:({target})=>target.capabilities.compile,
+  execute:({target,dismiss})=>{invoked=target;dismiss();},
+});
+owner=fixture();
+owner.tabs.push('refs.bib');
+let contributed=actions(owner,'refs.bib').at(-1);
+assert.equal(contributed.parent.hidden,true,'the contribution uses the clicked bibliography capabilities');
+const ordered=Array.from(owner.getOpenTabs());
+contributed=actions(owner,'d.tex').at(-1);
+assert.equal(contributed.parent.hidden,false,'the LaTeX capability enables the contribution');
+await contributed.events.click();
+assert.equal(invoked,owner.getTabTarget('d.tex'));
+assert.equal(invoked.key,'d.tex');assert.equal(invoked.file,'d.tex');
+assert.equal(invoked.fileType,'latex');assert.equal(invoked.sourceDocument,'linked-version');
+assert.equal(invoked.scope,'linked');assert(Object.isFrozen(invoked.capabilities));
+assert.equal(owner.file,'b.tex');assert.deepEqual(Array.from(owner.getOpenTabs()),ordered);
+
+const oldTarget=invoked;
+const staleActions=actions(owner,'d.tex');
+await owner.closeTab('d.tex');
+assert.equal(owner.getTabTarget('d.tex'),null);
+await staleActions[2].events.click();
+assert.deepEqual(Array.from(owner.getOpenTabs()),['a.tex','b.tex','c.tex','refs.bib'],'stale Close Right does not close other tabs');
+owner.tabs.push('d.tex');owner.renderTabs();
+assert.notEqual(owner.getTabTarget('d.tex'),oldTarget);
+invoked=undefined;
+await staleActions.at(-1).events.click();
+await staleActions[6].events.click();
+assert.equal(invoked,undefined,'a stale contribution cannot act on a reopened file with the same key');
+assert.equal(owner.isTabPinned('d.tex'),false,'a stale pin cannot affect the reopened file');
+console.log('PASS: contributed actions receive the exact inactive tab and capabilities and skip stale openings');
+
+owner=fixture();
+owner.tabs.push('refs.bib');
+owner.setTabPinned('refs.bib',true);
+const invoker=owner.tabBar.children.at(-1).children[0];
+invoker.focus();
+const keyboardActions=actions(owner,'refs.bib',{compile:true});
+menu=owner.root.children.at(-1);
+const [hiddenCompile, disabledClose, closeOthers, disabledCloseRight, closeSaved, , closeAll, unpin, hiddenContribution]=keyboardActions;
+assert.equal(hiddenCompile.parent.hidden,true);
+assert.equal(disabledClose.disabled,true);
+assert.equal(disabledCloseRight.disabled,true);
+assert.equal(hiddenContribution.parent.hidden,true);
+assert.equal(hiddenContribution.disabled,false,'hidden actions can still have enabled buttons');
+assert.equal(document.activeElement,closeOthers,'opening focuses the first visible, enabled action');
+
+/** Send a menu navigation key and check the focus target.
+ * @param {string} key Keyboard key. @param {Element} expected Expected focused element.
+ * @pre The fixture menu is open. @post Menu focus matches the expected element.
+ * @returns {void} Nothing. @throws {AssertionError} The key was ignored or focus differed.
+ */
+function pressMenuKey(key,expected) {
+  let handled=false;
+  menu.events.keydown({key,preventDefault:()=>{handled=true;}});
+  assert.equal(handled,true,key+' is handled by the menu');
+  assert.equal(document.activeElement,expected,key+' focuses the expected control');
+}
+pressMenuKey('ArrowDown',closeSaved);
+pressMenuKey('ArrowUp',closeOthers);
+pressMenuKey('ArrowUp',unpin);
+pressMenuKey('ArrowDown',closeOthers);
+pressMenuKey('End',unpin);
+pressMenuKey('Home',closeOthers);
+unpin.hidden=true;
+pressMenuKey('End',closeAll);
+pressMenuKey('Escape',invoker);
+assert.equal(menu.removed,true);assert.equal(listeners.size,0);
+assert.equal(owner.file,'b.tex','keyboard navigation does not activate the target tab');
+console.log('PASS: tab-menu focus skips hidden and disabled actions, wraps, and returns on Escape');
+
+owner=fixture();
+owner.tabs.push('refs.bib');
+const compileItem=file=>actions(owner,file,{compile:true}).find(button=>button.attrs['data-tool-id']==='latex.compile-tab');
+const bibCompile=compileItem('refs.bib');
+assert.equal(bibCompile.parent.hidden,true,'bibliography tabs omit the compile action');
+owner.setTabPinned('d.tex',true);
+const requests=[];
+let buildResult={ok:true,file:'d.tex',seconds:1};
+owner.o.api=async (url,options)=>{requests.push([url,JSON.parse(options.body)]);return buildResult;};
+owner.o.base='/draft';owner.o.message=()=>{};
+owner.getSourceBuffers().close('c.tex');
+owner.saveAll=async()=>{requests.push('save');};
+owner.renderLog=()=>{};
+owner.loadPdf=async()=>{owner.pdf={from:owner.activeFilePreview.file};};
+const linkedCompile=compileItem('d.tex');
+assert.equal(linkedCompile.textContent,'Compile file preview');
+await linkedCompile.events.click();
+assert.deepEqual(requests,['save',['/draft/compile-active',{path:'d.tex'}]]);
+assert.equal(owner.file,'b.tex');assert.equal(owner.isTabPinned('d.tex'),true);
+const previousPdf=owner.pdf;
+buildResult={ok:false,errors:['build failed'],log:'failure'};
+await compileItem('a.tex').events.click();
+assert.equal(owner.pdf,previousPdf,'a failed preview leaves the last good PDF open');
+assert.equal(owner.file,'b.tex');assert.equal(owner.isTabPinned('d.tex'),true);
+requests.length=0;
+owner.saveAll=async()=>{requests.push('save');throw new Error('save failed');};
+await compileItem('a.tex').events.click();
+assert.deepEqual(requests,['save'],'a failed save stops compilation');
+assert.equal(owner.pdf,previousPdf);
+console.log('PASS: linked tab builds save first, target the exact inactive file and preserve selection, pins and the previous PDF on failure');

@@ -15,11 +15,14 @@ HIGHLIGHT = re.compile(r'==(?:\{(#[a-f\d]{6})\})?(.*?)==', re.I)
 ALIASES = {'notes.comment.Edit comment': 'notes.comment.edit', 'notes.comment.Remove comment': 'notes.comment.remove'}
 
 
-def catalog():
-    """Describe note toolbar coverage and payloads. Pre: none. Post: fresh metadata.
-    Returns a JSON-compatible dictionary. Raises no exceptions for valid constants.
-    Related: /api/note-tools and API.md.
+def catalog(shared=()):
+    """Describe note toolbar coverage and payloads.
+
+    @param shared: Installed shared descriptors when a content runtime is available.
+    @pre Descriptors are trusted. @post Inputs and built-in compatibility metadata are unchanged.
+    @return dict: JSON-compatible note contracts. @throws None for valid descriptors.
     """
+    shared = {action['id']: action for action in shared}
     option_fields = {
         **{key: ['mode'] for key in INLINE}, **{key: ['mode'] for key in BLOCK},
         'notes.highlight': ['mode', 'color'], 'notes.highlightColor': ['color'],
@@ -28,6 +31,7 @@ def catalog():
         'notes.fileSource': ['path', 'source_document', 'document'], 'notes.insertImage': ['path', 'source_document'], 'notes.sourceColor': ['color'],
         'notes.comments': [], 'notes.source': [], 'text.save': ['text'], 'text.undo': ['text'], 'text.redo': ['text'],
     }
+    option_fields.update((key, action['options']) for key, action in shared.items())
     option_types = {'mode': {'enum': ['toggle', 'apply', 'remove']},
                     'color': {'type': 'string', 'description': 'A pastel palette name or #RRGGBB.'},
                     'text': {'type': 'string'}, 'comment': {'type': 'string', 'minLength': 1},
@@ -62,9 +66,9 @@ def catalog():
                             'options': {'type': 'object'}}}}}},
             'actions': [{'id': key, 'options': fields,
                          'options_schema': {'type': 'object', 'additionalProperties': False,
-                                            'required': required.get(key, []),
-                                            'properties': {field: option_types[field].copy() for field in fields}},
-                         'requires_selection': key in INLINE or key in BLOCK or key in ('notes.highlight', 'notes.highlightColor', 'notes.comment', 'notes.pdfSource', 'notes.fileSource', 'notes.insertImage', 'notes.sourceColor'),
+                                            'required': shared[key]['required_options'] if key in shared else required.get(key, []),
+                                            'properties': {field: option_types.get(field, {}).copy() for field in fields}},
+                         'requires_selection': shared[key]['requires_selection'] if key in shared else key in INLINE or key in BLOCK or key in ('notes.highlight', 'notes.highlightColor', 'notes.comment', 'notes.pdfSource', 'notes.fileSource', 'notes.insertImage', 'notes.sourceColor'),
                          'effect': 'read' if key in ('notes.source', 'notes.comments') else 'restore_snapshot' if key in ('text.undo', 'text.redo') else 'edit',
                          'aliases': [alias for alias, target in ALIASES.items() if target == key]}
                         for key, fields in option_fields.items()],
@@ -327,10 +331,12 @@ def recolor_sources(line, color):
     return links(re.sub(r'<!--note-comment:([^>]*?)-->', comment, line))
 
 
-def apply_action(text, command, source_link=None):
-    """Apply a validated toolbar action to an in-memory note. Pre: explicit source.
-    Post: returns fresh text; never writes. Raises ValueError/ConflictError on invalid
-    requests or selections. Related: NoteFiles atomic publication and browser toolbar.
+def action_input(command, descriptors):
+    """Resolve a note command's identity and validate its declared options.
+
+    @param command,descriptors: Request object and installed note action descriptors keyed by ID.
+    @pre Trusted descriptors. @post Request objects are unchanged.
+    @return tuple: Action ID, options and mode. @throws ValueError: Incompatible or malformed action.
     """
     if not isinstance(command, dict) or set(command) - {'action', 'selection', 'options'}:
         raise ValueError('An action accepts action, selection and options only.')
@@ -338,7 +344,7 @@ def apply_action(text, command, source_link=None):
     if not isinstance(action, str):
         raise ValueError('Choose a note toolbar action.')
     action = ALIASES.get(action, action)
-    descriptor = next((item for item in catalog()['actions'] if item['id'] == action), None)
+    descriptor = descriptors.get(action)
     if descriptor is None:
         raise ValueError('Unknown note action: ' + action)
     options = command.get('options', {})
@@ -349,6 +355,15 @@ def apply_action(text, command, source_link=None):
     mode = options.get('mode', 'toggle')
     if mode not in ('toggle', 'apply', 'remove'):
         raise ValueError('Mode must be toggle, apply or remove.')
+    return action, options, mode
+
+
+def apply_action(text, command, source_link=None):
+    """Apply a validated toolbar action to an in-memory note. Pre: explicit source.
+    Post: returns fresh text; never writes. Raises ValueError/ConflictError on invalid
+    requests or selections. Related: NoteFiles atomic publication and browser toolbar.
+    """
+    action, options, mode = action_input(command, {item['id']: item for item in catalog()['actions']})
     if action in ('notes.source', 'notes.comments'):
         return text
     if action in ('text.save', 'text.undo', 'text.redo'):

@@ -1,4 +1,5 @@
 import {withToolRuntime} from './support/tool-runtime.mjs';
+import {productionModule} from './support/browser-runtime.mjs';
 // The compile menu must enter the top layer: the real header scrolls horizontally,
 // which clips a conventional absolutely positioned dropdown below its bounds.
 import assert from 'node:assert/strict';
@@ -6,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 const ids = new Map();
 class El {
-  constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this.events = {}; this.style = {}; this.open = false; }
+  constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this.classList = { toggle() {} }; this.events = {}; this.style = {}; this.open = false; }
   setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') ids.set(String(v), this); }
   append(...xs) { this.children.push(...xs); }
   addEventListener(k, fn) { (this.events[k] ||= []).push(fn); }
@@ -21,44 +22,59 @@ class El {
 const listeners = new Map();
 const eventTarget = { addEventListener(k, fn) { listeners.set(k, fn); }, removeEventListener(k) { listeners.delete(k); } };
 const window = { DraftMatch: {}, innerWidth: 800, innerHeight: 600, ...eventTarget };
-vm.runInNewContext(withToolRuntime(readFileSync(new URL('../static/workspace.js', import.meta.url), 'utf8')), {
+vm.runInNewContext(productionModule('file-types')+'\n'+withToolRuntime(productionModule('workspace')), {
   window, document: { createElement: (tag) => new El(tag), getElementById:id=>ids.get(id), ...eventTarget },
 });
 const ws = new window.Workspace({ action: (fn) => fn() });
+ws.tabs.push('main.tex');ws.file='main.tex';
 let compiled = 0;
-ws.compileActiveFile = () => { compiled++; };
-ws.recompileBtn = new El('button');
-const controls = ws.compileOptions();
-assert.equal(controls.children[0], ws.recompileBtn, 'the main Recompile button stays attached');
-assert.equal(ws.compileMenu.attrs.popover, 'auto', 'menu must escape the scrolling header in the top layer');
-ws.compileArrow.click();
-assert.equal(ws.compileMenu.open, true);
-assert.equal(ws.compileArrow.attrs['aria-expanded'], 'true');
-assert.equal(ws.compileMenu.style.top, '39px', 'dropdown overlaps the split button edge to avoid a seam');
-assert.equal(ws.compileMenu.style.left, '640px');
-assert.equal(ws.compileMenu.style.width, '150px', 'dropdown matches the full split button width');
-assert.equal(ws.activeCompileBtn.focused, undefined, 'pointer opening does not force a menu focus ring');
+ws.compileActiveFile = ({file}) => { assert.equal(file,'main.tex'); compiled++; };
+ws.status = { linked: true };
+const mount = window.EditorTools.registry.mount('workspace.build', { owner: ws, view: 'both' }, 'Build PDF');
+const controls = mount.element.children[0].children[0];
+const [primary, arrow, menu] = controls.children;
+const [active] = menu.children;
+assert.equal(primary.attrs['data-tool-id'], 'workspace.compile');
+assert.equal(menu.attrs.popover, 'auto', 'menu must escape the scrolling header in the top layer');
+arrow.click();
+assert.equal(menu.open, true);
+assert.equal(arrow.attrs['aria-expanded'], 'true');
+assert.equal(menu.style.top, '39px', 'dropdown overlaps the split button edge to avoid a seam');
+assert.equal(menu.style.left, '640px');
+assert.equal(menu.style.width, '150px', 'dropdown matches the full split button width');
+assert.equal(active.focused, undefined, 'pointer opening does not force a menu focus ring');
 assert.equal(controls.attrs['data-open'], 'true');
-assert.equal(ws.compileArrow.children[0].className, 'ws-compile-chevron');
+assert.equal(arrow.children[0].className, 'ws-compile-chevron');
 assert.ok(listeners.has('scroll') && listeners.has('resize'));
 window.innerWidth = 500;
 listeners.get('resize')();
-assert.equal(ws.compileMenu.style.left, '342px', 'resize keeps menu inside viewport');
-ws.activeCompileBtn.click();
+assert.equal(menu.style.left, '342px', 'resize keeps menu inside viewport');
+active.click();
 assert.equal(compiled, 1);
-assert.equal(ws.compileMenu.open, false);
-assert.equal(ws.compileArrow.attrs['aria-expanded'], 'false');
+assert.equal(menu.open, false);
+assert.equal(arrow.attrs['aria-expanded'], 'false');
 assert.equal(listeners.size, 0, 'closed menu removes positioning listeners');
-ws.compileArrow.click();
-ws.compileArrow.click();
-assert.equal(ws.compileMenu.open, false, 'clicking the arrow again closes it');
+arrow.click();
+arrow.click();
+assert.equal(menu.open, false, 'clicking the arrow again closes it');
 // Keyboard opening moves focus to the option; native dismissal also updates joined corners.
-ws.compileArrow.keyboardFocus = true;
-ws.compileArrow.click();
-assert.equal(ws.activeCompileBtn.focused, true);
-ws.compileMenu.hidePopover();
-assert.equal(ws.compileArrow.attrs['aria-expanded'], 'false');
+arrow.keyboardFocus = true;
+arrow.click();
+assert.equal(active.focused, true);
+menu.hidePopover();
+assert.equal(arrow.attrs['aria-expanded'], 'false');
 assert.equal(controls.attrs['data-open'], 'false');
+arrow.click();
+mount.refresh({ owner: ws, view: 'source' });
+assert.equal(mount.element.hidden, true, 'source-only layout hides the PDF build toolbar');
+assert.equal(menu.open, false, 'switching away from the PDF closes its top-layer menu');
+assert.equal(listeners.size, 0);
+mount.refresh({ owner: ws, view: 'pdf' });
+assert.equal(mount.element.hidden, false);
+arrow.click();
+mount.dispose();
+assert.equal(menu.open, false);
+assert.equal(listeners.size, 0, 'disposing an open menu removes positioning listeners');
 const css = readFileSync(new URL('../static/workspace.css', import.meta.url), 'utf8');
 assert.match(css, /\.ws-compile-options\{[^}]*position:fixed/);
 assert.match(css, /\.ws-compile-options\{[^}]*margin:0/);

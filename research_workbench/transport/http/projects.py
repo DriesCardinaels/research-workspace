@@ -169,6 +169,11 @@ class ProjectRoutes:
         if len(parts) == 5 and parts[3:] == ['source-file', 'actions'] and self.__method == 'POST':
             from research_workbench.application.source_actions import SourceActions
             return 200, SourceActions(app, parts[2]).actions(json.loads(raw))
+        if len(parts) == 5 and parts[3:] == ['note-file', 'actions'] and self.__method == 'POST':
+            from research_workbench.application.note_files import NoteFiles
+            with app.lock:
+                notes = NoteFiles(self.project(parts), parts[2])
+            return 200, notes.actions(json.loads(raw), app)
         if len(parts) == 5 and parts[3:] == ['note-sources', 'locate'] and self.__method == 'POST':
             from research_workbench.application.note_files import NoteFiles, locate_quote
             with app.lock:
@@ -197,13 +202,14 @@ class ProjectRoutes:
             return (200, archive, 'application/zip')
         if len(parts) == 5 and parts[3:] == ['latex', 'compile'] and self.__method == 'POST':
             data = json.loads(raw or b'{}')
-            if not isinstance(data, dict) or set(data) != {'path'} or not isinstance(data['path'], str):
-                raise ValueError('Compile requires only a relative source path.')
+            if (not isinstance(data, dict) or set(data) - {'path', 'link'}
+                    or not isinstance(data.get('path'), str) or not isinstance(data.get('link', True), bool)):
+                raise ValueError('Compile requires a relative source path and an optional boolean link flag.')
             with app.lock:
                 project = self.project(parts)
             from research_workbench.application.standalone import StandaloneLatex
             service = StandaloneLatex(project, app.lock, lambda: app.projects.get(parts[2]) is project)
-            return (200, service.compile(data['path']))
+            return (200, service.compile(data['path'], link=data.get('link', True)))
         if len(parts) == 5 and parts[3:] == ['github', 'push'] and self.__method == 'POST':
             with app.lock:
                 project = self.project(parts)
@@ -306,9 +312,6 @@ class ProjectRoutes:
         if len(parts) == 5 and parts[3:] == ['note-file', 'images'] and self.__method == 'POST':
             from research_workbench.application.note_files import NoteFiles
             return 201, NoteFiles(project, parts[2]).paste_image(json.loads(raw))
-        if len(parts) == 5 and parts[3:] == ['note-file', 'actions'] and self.__method == 'POST':
-            from research_workbench.application.note_files import NoteFiles
-            return 200, NoteFiles(project, parts[2]).actions(json.loads(raw))
         if len(parts) == 5 and parts[3:] == ['entries', 'reveal'] and self.__method == 'POST':
             data = json.loads(raw)
             if not isinstance(data, dict) or set(data) - {'path', 'source_document', 'document'}:

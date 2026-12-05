@@ -37,6 +37,24 @@
       button.setAttribute('aria-label', button.textContent + (state.warnings ? '. Show first warning' : ''));
     }
   }
+  class CopyBibliographyWarningsTool extends BibliographyTool {
+    static id = 'bibliography.copy-warnings'; static label = 'Copy warnings';
+    /** Copy the active bibliography's visible diagnostics through the workspace clipboard action.
+     * @param {object} context Owner and invoking button. @pre Current warnings are available.
+     * @post Warning text reaches the clipboard or the manual copy dialog.
+     * @return {Promise<void>} Copy completion. @throws {Error} Stale diagnostics.
+     */
+    execute({ owner, control }) { return owner.runBibliographyOperation('copy', control); }
+    /** Reflect the current warning count in the copy button's availability.
+     * @param {HTMLElement} button Mounted control. @param {object} context Workspace owner.
+     * @pre Diagnostics state is readable. @post Copy is enabled when warnings exist.
+     * @return {void} Nothing. @throws {Error} State access failure.
+     */
+    update(button, { owner }) {
+      button.textContent = this.constructor.label;
+      button.disabled = !owner.getBibliographyToolState().warnings;
+    }
+  }
   class AutomaticOpenAlexTool extends BibliographyTool {
     static id = 'bibliography.automatic'; static label = 'Auto OpenAlex';
     /** Toggle automatic checks through the controller interface.
@@ -105,5 +123,5 @@
       control.setAttribute('aria-label', state.problem || 'Checking bibliography entries');
     }
   }
-  for (const Type of [BibliographyWarningsTool, AutomaticOpenAlexTool, RecheckBibliographyTool, RestoreBibliographyWarningsTool, BibliographyStatusTool]) registry.register('bibtex.tools', Type, { views: ['source', 'both'] });
+  for (const Type of [BibliographyWarningsTool, AutomaticOpenAlexTool, RecheckBibliographyTool, RestoreBibliographyWarningsTool, BibliographyStatusTool, CopyBibliographyWarningsTool]) registry.register('bibtex.tools', Type, { views: ['source', 'both'] });
 })();

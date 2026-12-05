@@ -29,13 +29,14 @@
     } catch { return null; }
   }
   /** Build a navigation snippet from real block headings, ignoring fenced code.
-   * @param {string} text Current buffer. @pre Marked loaded. @post Source unchanged.
+   * @param {string} text Current buffer. @param {Function} headingText Read plain text from heading HTML.
+   * @pre Marked and a plain-text HTML reader are available. @post Source unchanged.
    * @return {string} Markdown navigation. @throws {Error} Parser failure.
    */
-  function contents(text) {
+  function contents(text, headingText = html => window.DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true, USE_PROFILES: { html: true } }).textContent) {
     const counts = new Map(), newline = text.includes('\r\n') ? '\r\n' : '\n';
     return newline + window.marked.lexer(text).filter(token => token.type === 'heading').map(token => {
-      const title = window.DOMPurify.sanitize(window.marked.parseInline(token.text), { RETURN_DOM_FRAGMENT: true, USE_PROFILES: { html: true } }).textContent;
+      const title = headingText(window.marked.parseInline(token.text));
       return '  '.repeat(Math.max(0, token.depth - 2)) + '- [' + title.replace(/[\[\]\\]/g, '\\$&') + '](#' + slug(title, counts) + ')';
     }).join(newline) + newline;
   }
@@ -62,7 +63,7 @@
       }, { signal: this.#abort.signal });
     }
     /** Render only changed text; preserve scroll on every refresh.
-     * @param {string} text Exact unsaved buffer. @pre Parser and sanitizer loaded.
+   * @param {string} text Exact unsaved buffer. @pre Parser and sanitizer loaded.
      * @post Sanitized GFM replaces preview; scripts/forms/styles cannot execute.
      * @return {void} Nothing. @throws {Error} Render failure reaches host boundary.
      */

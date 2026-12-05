@@ -142,6 +142,8 @@
     class FormatFileTool extends window.EditorTools.Tool {
       static id = 'source.format-file';
       static label = 'Format file';
+      static content = { label: 'Format BibTeX file', fileTypes: ['bibtex'], requiresSelection: false,
+        edit: text => ({ from: 0, to: text.length, insert: BibtexFormatter.format(text) }) };
       /** Build the file layout command through the public workspace interface.
        * @param {object} context Toolbar context containing owner.
        * @pre Owner implements formatFile() and runToolbarCommand().

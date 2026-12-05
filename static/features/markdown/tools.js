@@ -23,6 +23,7 @@
       id: level ? 'markdown.heading.' + level : 'markdown.paragraph',
       label: level ? 'Heading ' + level + ' (H' + level + ')' : 'Paragraph',
       icon: level ? 'mdHeading' + level : 'mdParagraph', showText: true,
+      content: { fileTypes: ['markdown'] },
       enabled: ({previewMode}) => previewMode !== 'preview',
       /** Apply or replace ATX heading syntax on complete lines.
        * @param {object} context Public text session.
@@ -59,6 +60,7 @@
   for (const [id, label, icon, transform, shortcut] of actions) {
     window.EditorTools.registry.contribute(primary.has(id) ? 'markdown.tools' : 'markdown.extra', {
       showText: !primary.has(id), id: 'markdown.' + id, label, info: label + ' — insert Markdown at the selection', icon, shortcut,
+      content: { fileTypes: ['markdown'] },
       enabled: ({ previewMode }) => previewMode !== 'preview',
       /** Insert one undoable Markdown edit. @param {object} context Public session.
        * @pre Editable Markdown buffer. @post Selection replaced; save remains explicit.
@@ -69,11 +71,12 @@
   }
   window.EditorTools.registry.contribute('markdown.extra', {
     showText: true, id: 'markdown.contents', label: 'Table of contents', icon: 'mdContents', enabled: ({ previewMode }) => previewMode !== 'preview',
+    content: { fileTypes: ['markdown'] },
     /** Insert links for current headings. @param {object} context Public session.
      * @pre Markdown model loaded. @post One native edit inserts current navigation.
      * @return {void} Nothing. @throws {Error} Session/model failure reaches host.
      */
-    execute: ({ session }) => { session.replaceSelection(window.MarkdownPreview.contents(session.getText())); },
+    execute: ({ session, headingText }) => { session.replaceSelection(window.MarkdownPreview.contents(session.getText(), headingText)); },
   });
   registry.contributeGroup('markdown.tools', {id:'markdown.more',label:'More Markdown tools',icon:'more',childArea:'markdown.extra'});
 })();

@@ -118,6 +118,7 @@
   if (window.EditorTools) window.EditorTools.sourceCommands.register({
     id: 'table', name: 'Table', label: 'Insert a LaTeX table or convert selected tab-separated text', group: 'structure',
     icon: window.EditorTools.icons.markup('table'),
+    content: { fileTypes: ['latex'], options: ['rows', 'columns', 'alignment', 'caption', 'label'], edit: LatexTable.edit },
     execute: workspace => LatexTableDialog.open(workspace),
   });
 })();

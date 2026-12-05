@@ -26,7 +26,8 @@ const owner={file:'references.bib',isBibliographySource(){return this.file.endsW
 const registry=window.EditorTools.registry;
 const mounted=registry.mount('bibtex.tools',{owner,view:'source'},'Bibliography tools');
 const controls=mounted.element.children.map(wrapper=>wrapper.children[0]);
-assert.equal(controls.length,5,'all diagnostics belong to the registered filetype toolbar');
+assert.equal(controls.length,6,'all diagnostics belong to the registered filetype toolbar');
+assert.equal(controls[5].disabled,true);
 assert.equal(controls[0].textContent,'0 warnings');assert.equal(controls[0].disabled,true);
 assert.equal(controls[1].attributes.role,'switch');assert.equal(controls[1].attributes['aria-checked'],'true');
 window.EditorTools.Tool.activate(controls[1]);mounted.refresh({owner,view:'source'});
@@ -34,6 +35,8 @@ assert.equal(controls[1].attributes['aria-checked'],'false');
 window.EditorTools.Tool.activate(controls[2]);assert.equal(calls.filter(([name])=>name==='recheck').length,1);
 Object.assign(state,{warnings:2,suppressed:1,pending:true,problem:'Restart the editor server to enable checks.'});
 mounted.refresh({owner,view:'both'});
+assert.equal(controls[5].disabled,false);
+window.EditorTools.Tool.activate(controls[5]);assert.deepEqual(calls.at(-1),['copy',controls[5]]);
 assert.equal(controls[0].textContent,'2 warnings');assert.equal(controls[0].disabled,false);
 window.EditorTools.Tool.activate(controls[0]);assert.deepEqual(calls.at(-1),['focus']);
 assert.equal(mounted.element.children[3].hidden,false);

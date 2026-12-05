@@ -27,3 +27,28 @@ const directoryDefinition=run("EditorTools.Tool.activate");assert.equal(typeof d
 run("homeRendered=false;api=async()=>{throw Error('Configuration unavailable');};");await run('startWorkbench()');
 assert.equal(run('homeRendered'),false);assert.ok(nodes.get('message').children.some(node=>node.textContent==='Configuration unavailable'),'startup errors must be visible rather than silently stopping');
 console.log('PASS: shell Tools validate, saved projects load and startup errors reach the visible boundary');
+
+// An already-running static host can serve the shell without server-side expansion.
+const staticRoot = new URL('../static/', import.meta.url);
+const shell = readFileSync(new URL('index.html', staticRoot), 'utf8');
+const loaderPath = shell.match(/<script src="\/static\/(load-browser-modules\.js)"><\/script>/)[1];
+const loader = readFileSync(new URL(loaderPath, staticRoot), 'utf8');
+const entries = JSON.parse(readFileSync(new URL('modules.json', staticRoot), 'utf8'));
+const requested = [];
+const app = {textContent: 'Loading Research Workbench…'};
+const staticContext = {
+  fetch: async path => {
+    assert.equal(path, '/static/modules.json');
+    return {ok: true, json: async () => entries};
+  },
+  document: {
+    createElement: () => ({}), getElementById: () => app,
+    body: {append(script) { requested.push(script.src); queueMicrotask(() => script.onload()); }},
+  },
+};
+await vm.runInNewContext(loader, staticContext);
+assert.deepEqual(requested, entries.filter(entry => entry.runtimes.includes('browser'))
+  .map(({path}) => path.startsWith('/') ? path : '/static/' + path));
+staticContext.document.body.append = script => script.onerror();
+await vm.runInNewContext(loader, staticContext);
+assert.match(app.textContent, /could not load toolbar\.js/i);

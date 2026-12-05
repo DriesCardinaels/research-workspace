@@ -1,10 +1,10 @@
 import {adoptBuffer} from './support/source-buffers.mjs';
 import {withToolRuntime} from './support/tool-runtime.mjs';
+import {productionModule} from './support/browser-runtime.mjs';
 // Hide images in the LaTeX workspace: the toggle, the two page counts, which PDF the pane shows,
 // both builds running at once, and no comment marks or SyncTeX jumps on the figure-free PDF.
 // Run: node tests/test_hide_images.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 // A minimal DOM: enough for h(), the toggle and the count.
@@ -18,6 +18,7 @@ class El {
     };
   }
   setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'hidden') this.hidden = true; if (k === 'title') this.title = String(v); }
+  matches() { return false; }
   getAttribute(k) { return this.attrs[k] ?? null; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   click() { for (const fn of this.listeners.click || []) fn({ currentTarget: this }); }
@@ -47,7 +48,7 @@ class PdfAnnotator {
 }
 
 const window = { DraftMatch: {} };
-vm.runInNewContext(withToolRuntime(readFileSync(new URL('../static/workspace.js', import.meta.url), 'utf8')), { window, document, PdfAnnotator, console, clearTimeout, setTimeout });
+vm.runInNewContext(productionModule('file-types')+'\n'+withToolRuntime(productionModule('workspace')), { window, document, PdfAnnotator, console, clearTimeout, setTimeout });
 const { Workspace } = window;
 
 // The server: each request waits until the test answers it, so overlapping builds can be seen.
@@ -168,23 +169,28 @@ console.log('PASS: off restores the draft PDF; a late build result is ignored');
 
 // Active-file builds show pending state before even saving, then target the displayed file for Live.
 ws.renderBuild = Workspace.prototype.renderBuild;
-ws.recompileBtn = new El('button'); ws.recompileLabel = new El('span'); ws.buildInfo = new El('button');
-ws.compileArrow = new El('button'); ws.activeCompileBtn = new El('button'); ws.promoteBtn = new El('button');
+ws.buildInfo = new El('button'); ws.promoteBtn = new El('button');
+ws.view = 'both';
+const buildToolbar = window.EditorTools.registry.mount('workspace.build', {owner: ws, view: ws.view}, 'Build PDF');
+ws.toolbars = [buildToolbar];
+const [primary, arrow, menu] = buildToolbar.element.children[0].children[0].children;
+const label = primary.children[1], active = menu.children[0];
+ws.tabs.push('main.tex','review-notes/claims.tex','sections/intro.tex');
 function assertBusy(file) {
-  assert.equal(ws.recompileBtn.disabled, true);
-  assert.equal(ws.compileArrow.disabled, true);
-  assert.equal(ws.activeCompileBtn.disabled, true);
+  assert.equal(primary.disabled, true);
+  assert.equal(arrow.disabled, true);
+  assert.equal(active.disabled, true);
   assert.equal(ws.promoteBtn.disabled, true);
-  assert.equal(ws.recompileBtn.classList.contains('running'), true);
-  assert.equal(ws.recompileLabel.textContent, 'Recompiling…');
+  assert.equal(primary.classList.contains('running'), true);
+  assert.equal(label.textContent, 'Recompiling…');
   assert.equal(ws.buildInfo.textContent, `Compiling ${file || 'paper'}…`);
 }
 function assertIdle() {
-  assert.equal(ws.recompileBtn.disabled, false);
-  assert.equal(ws.compileArrow.disabled, false);
-  assert.equal(ws.activeCompileBtn.disabled, false);
-  assert.equal(ws.recompileBtn.classList.contains('running'), false);
-  assert.equal(ws.recompileLabel.textContent, 'Recompile');
+  assert.equal(primary.disabled, false);
+  assert.equal(arrow.disabled, false);
+  assert.equal(active.disabled, false);
+  assert.equal(primary.classList.contains('running'), false);
+  assert.equal(label.textContent, 'Recompile');
 }
 const activeResponse = (at) => ({ ok: true, file: 'review-notes/claims.tex', pages: 1, at, seconds: 1, errors: [], log: '' });
 ws.file = 'review-notes/claims.tex';

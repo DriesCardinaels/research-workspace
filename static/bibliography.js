@@ -1,19 +1,87 @@
 /* Bibliography review uses the editor's unsaved text. OpenAlex results never rewrite it. */
 'use strict';
 (() => {
+  /** Read the body of a BibTeX @comment entry through its closing delimiter.
+   * @param {StringStream} stream Current source line. @param {object} state Mode state.
+   * @pre The opening delimiter was read. @post Nested braces and quoted text retain their state across lines.
+   * @returns {string} CodeMirror comment style. @throws {void} None.
+   */
+  function commentBody(stream, state) {
+    while (!stream.eol()) {
+      const char = stream.next();
+      if (char === '\\') { stream.next(); continue; }
+      if (state.commentEnd === ')' && char === '"' && !state.depth) state.quoted = !state.quoted;
+      if (state.quoted) continue;
+      if (char === state.commentEnd && !state.depth) {
+        state.commentEnd = null;
+        break;
+      }
+      if (char === '{') state.depth++;
+      if (char === '}' && state.depth) state.depth--;
+    }
+    return 'comment';
+  }
+
   // Tokenize BibTeX independently of TeX commands. Pre: CodeMirror 5 loaded;
   // post: fields and values receive syntax colors without changing source text.
   CodeMirror.defineMode('bibtex', () => ({
-    startState: () => ({depth:0,quoted:false}),
-    token(stream,state) {
-      if(stream.eatSpace())return null;
-      if(state.quoted){while(!stream.eol()){const c=stream.next();if(c==='\\'){stream.next();continue;}if(c==='"'){state.quoted=false;break;}}return 'string';}
-      if(stream.match(/^@[A-Za-z]+/))return 'keyword';
-      if(stream.match(/^[A-Za-z][\w-]*(?=\s*=)/))return 'attribute';
-      const c=stream.next();if(c==='"'){state.quoted=true;return 'string';}
-      if(c==='{'){state.depth++;return 'bracket';}if(c==='}'){state.depth--;return 'bracket';}
-      if(c==='%'&&state.depth===0){stream.skipToEnd();return 'comment';}
-      stream.eatWhile(/[^{}",=\s]/);return state.depth>1?'string':null;
+    startState: () => ({depth: 0, quoted: false, commentEnd: null, entryEnd: null, header: false}),
+    /** Style the next BibTeX token for CodeMirror.
+     * @pre The stream contains an unread character and state belongs to this mode.
+     * @post The stream advances and delimiter state carries over to the next line.
+     * @returns {string|null} Syntax style. @throws {void} None.
+     */
+    token(stream, state) {
+      if (state.commentEnd) return commentBody(stream, state);
+      if (stream.eatSpace()) return state.depth || state.quoted ? 'string' : null;
+      if (state.commentEnd === '') {
+        const opener = stream.match(/^[({]/);
+        if (opener) {
+          state.commentEnd = opener[0] === '{' ? '}' : ')';
+          return commentBody(stream, state);
+        }
+        state.commentEnd = null;
+      }
+      if (state.depth || state.quoted) {
+        while (!stream.eol()) {
+          const char = stream.next();
+          if (char === '\\') stream.next();
+          else if (char === '{') state.depth++;
+          else if (char === '}' && state.depth) {
+            state.depth--;
+            if (!state.depth && !state.quoted) break;
+          } else if (char === '"' && !state.depth && state.quoted) {
+            state.quoted = false;
+            break;
+          }
+        }
+        return 'string';
+      }
+      if (stream.peek() === '%') { stream.skipToEnd(); return 'comment'; }
+      if (!state.entryEnd) {
+        if (stream.match(/^@\s*comment\b(?=\s*(?:[({]|$))/i)) {
+          state.commentEnd = '';
+          return 'comment';
+        }
+        if (stream.match(/^@\s*[A-Za-z]+/)) { state.header = true; return 'keyword'; }
+        const char = stream.next();
+        if (state.header && (char === '{' || char === '(')) {
+          state.entryEnd = char === '{' ? '}' : ')';
+          state.header = false;
+          return 'bracket';
+        }
+        state.header = false;
+        stream.eatWhile(/[^@%\s]/);
+        return null;
+      }
+      if (stream.match(/^[A-Za-z][\w-]*(?=\s*=)/)) return 'attribute';
+      const char = stream.next();
+      if (char === state.entryEnd) { state.entryEnd = null; return 'bracket'; }
+      if (char === '{') { state.depth = 1; return 'string'; }
+      if (char === '"') { state.quoted = true; return 'string'; }
+      if (char === ',' || char === '=') return null;
+      stream.eatWhile(/[^{}()",=%\s]/);
+      return null;
     }
   }));
   /** Map unavailable integration routes to a concrete recovery step. */

@@ -33,12 +33,14 @@
       throw new Error('This operation requires a compiled paper with a source review baseline.');
     }
     /** Compile through the shared backend and retain the last successful preview.
-     * @param {string} main Project-relative main file.
+     * @param {string} file Project-relative source file used to resolve the document root.
+     * @param {object} options Set link to false to keep the standalone editor open after building.
      * @pre All buffers have been saved by Workspace. @post Failed builds retain the last preview.
      * @return {Promise<object>} Build result. @throws {Error} Transport/build setup failure.
      */
-    async compile(main) {
-      const result = await this.#api(this.#base + '/latex/compile', { method: 'POST', body: JSON.stringify({ path: main }) });
+    async compile(file, { link = true } = {}) {
+      const data = link ? { path: file } : { path: file, link: false };
+      const result = await this.#api(this.#base + '/latex/compile', { method: 'POST', body: JSON.stringify(data) });
       if (result.ok) this.#status = { ...this.#status, document: result.document, draft_pdf: true };
       return result;
     }

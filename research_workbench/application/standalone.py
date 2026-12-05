@@ -161,15 +161,15 @@ class StandaloneLatex:
         result = git(root, 'rev-parse', '--verify', 'HEAD', check=False)
         return result.stdout.decode().strip() if result.returncode == 0 else None
 
-    def compile(self, relative):
-        """Build, import once, and link the PDF to its source without creating Git commits.
+    def compile(self, relative, *, link=True):
+        """Build and publish a PDF without creating Git commits.
 
         @param relative: Selected project-relative .tex file.
+        @param link: Enable automatic Git review linkage when a Git baseline exists.
         @pre Shared source build lock serializes requests; registration remains active.
         @post Failed builds change no document records. Successful rebuilds reuse the active
         paper, retain original/version PDFs, and atomically publish its latest draft preview.
-        Git-backed sources join the existing review workspace; other folders keep an editable
-        source/preview association until a Git baseline is available.
+        Builds with linkage disabled keep the editable source/preview association.
         @return Build result, document, preview URL, source identity and linked status.
         @throws SourceError/OSError: Invalid target, unavailable compiler or publication failure.
         """
@@ -180,7 +180,7 @@ class StandaloneLatex:
             source_main = str(main.relative_to(project.root))
             if not selected.is_relative_to(root):
                 raise SourceError('The selected file must be within its LaTeX root folder.')
-            head = self.__head(root)
+            head = self.__head(root) if link else None
             started = time.time()
             with tempfile.TemporaryDirectory(prefix='workbench-latex-') as temporary:
                 output = Path(temporary)
@@ -193,8 +193,10 @@ class StandaloneLatex:
                 with self.__lock:
                     if not self.__active():
                         raise SourceError('Project was removed while compiling. No PDF was imported.')
-                    if self.__head(root) != head:
+                    if link and self.__head(root) != head:
                         raise SourceError('Git HEAD changed while compiling. Recompile to link the current source history.')
+                    if not link:
+                        project.text_file(source_main)
                     document = next((doc for doc in project.documents() if doc.get('source_main') == source_main), None)
                     if document is None:
                         for doc in project.documents():

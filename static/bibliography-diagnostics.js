@@ -58,7 +58,7 @@
           fieldStart = fieldEnd + 1;
         }
         if (!records.has(key)) records.set(key, []);
-        records.get(key).push({start: points[match.index], end: points[end + 1],
+        records.get(key).push({source: text.slice(match.index, end + 1), start: points[match.index], end: points[end + 1],
           key_start: points[keyStart], key_end: points[keyStart + key.length], field_ranges: fields});
       }
       return entries.map(entry => {
@@ -151,7 +151,8 @@
               const id = JSON.stringify(provider.id === 'openalex' ? identity : [provider.id, ...identity]);
               let cached = this.#cache.get(id);
               if (cached?.expires <= this.#now()) { this.#cache.delete(id); cached = null; }
-              if (force || !cached) {
+              const needsLookup = force || !cached;
+              if (needsLookup) {
                 if (!force && !this.#automatic) continue;
                 if (!force && this.#now() < (this.#retryAfter.get(provider.id) || 0)) throw new Error('Metadata checks paused after a request failure. Use Recheck file to retry.');
                 cached = await this.#compare(snapshot, entry, id, generation, force, provider);
@@ -163,8 +164,7 @@
                 const range = entry.field_ranges[warning.field] || {start: entry.key_start, end: entry.key_end};
                 warnings.push({...warning, key: entry.key, ...range});
               }
-              this.#files.set(snapshot.file, {snapshot, warnings: [...warnings]});
-              this.#publish(snapshot, warnings, {pending: this.#automatic || force, checked});
+              if (needsLookup) this.#publish(snapshot, warnings, {pending: true, checked});
             } catch (error) {
               if (!this.#current(generation, snapshot)) return;
               if ((this.#retryAfter.get(provider.id) || 0) <= this.#now()) this.#retryAfter.set(provider.id, this.#now() + 60000);
@@ -233,7 +233,7 @@
       if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
       if (!this.#current(generation, snapshot)) return null;
       this.#lastRequest = this.#now();
-      const source = [...snapshot.text].slice(entry.start, entry.end).join('');
+      const source = entry.source;
       const lookup = Promise.resolve().then(() => provider.compare({ entry: JSON.parse(JSON.stringify(entry)), source,
         snapshot: Object.freeze({ ...snapshot }), request: (path, data) => this.#owner.requestBibliographyDiagnostics(path, data) }));
       this.#busy = lookup.catch(() => {});

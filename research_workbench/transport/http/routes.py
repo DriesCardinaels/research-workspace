@@ -273,8 +273,8 @@ def note_tools(app, raw):
     Post: no mutations. Returns schema/selection/options metadata. Raises no exceptions.
     Related: NoteFiles and /llms.txt.
     """
-    from research_workbench.domain.note_tools import catalog
-    return 200, catalog()
+    from research_workbench.application.source_actions import note_action_catalog
+    return 200, note_action_catalog()
 
 
 def project_routes(app, request):

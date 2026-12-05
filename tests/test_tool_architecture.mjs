@@ -2,7 +2,20 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const index=readFileSync(new URL('../static/index.html',import.meta.url),'utf8');
-const modules=[...index.matchAll(/<script src="\/static\/([^"?]+)(?:\?[^" ]*)?"/g)].map(match=>match[1]).filter(name=>!name.startsWith('vendor/'));
+const shellModules=[...index.matchAll(/<script src="\/static\/([^"?]+)(?:\?[^" ]*)?"/g)].map(match=>match[1]);
+const manifest = JSON.parse(readFileSync(new URL('../static/modules.json', import.meta.url), 'utf8'));
+const paths = manifest.map(entry => entry.path);
+assert.equal(new Set(paths).size, paths.length, 'Each module has one installation entry');
+for (const {path, runtimes} of manifest) {
+  if (path === '/api/file-types.js') {
+    assert.deepEqual(runtimes, ['browser']);
+    continue;
+  }
+  assert.match(path, /^(?:[\w-]+\/)*[\w.-]+\.js$/);
+  assert.ok(runtimes.length && runtimes.every(runtime => ['browser', 'worker', 'test'].includes(runtime)));
+}
+const modules = [...shellModules, ...manifest.filter(entry => entry.runtimes.includes('browser')).map(entry => entry.path)]
+  .filter(name => name !== '/api/file-types.js' && !name.startsWith('vendor/'));
 for(const module of modules){
  const source=readFileSync(new URL('../static/'+module,import.meta.url),'utf8');
  assert.doesNotMatch(source,/\.onclick\s*=|\bonclick\s*:/,module+' must declare a Tool instead of an independent button handler');
@@ -25,6 +38,6 @@ for(const module of modules){
 const workspace=readFileSync(new URL('../static/workspace.js',import.meta.url),'utf8');
 const render=workspace.slice(workspace.indexOf('    renderBibliographyDiagnostics('),workspace.indexOf('    getBibliographyToolState('));
 assert.doesNotMatch(render,/ws-bib-diagnostic-controls|onAutomatic\(event|Recheck file/,'diagnostic actions must not be duplicated below the toolbar');
-assert.match(index,/bibliography-tools\.js/);
+assert.ok(modules.includes('bibliography-tools.js'));
 assert.doesNotMatch(workspace,/bibDiagnosticsPanel|class: 'ws-bib-diagnostics'/,'the obsolete bottom bar is removed');
 console.log('PASS: every loaded application module declares concrete button Tools; no separate onclick handlers or legacy adapters; bibliography actions occur only in toolbar contributions');

@@ -6,9 +6,7 @@
 .text-source-pane,.text-preview-pane{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
 .text-source-pane>.text-editor{flex:1;min-width:0;min-height:0}
 .text-workspace [hidden]{display:none!important}
-.text-workspace .text-tabs{flex:none;flex-wrap:nowrap;overflow-x:auto;padding:0 10px;gap:0;height:36px;min-height:36px}
-.text-workspace .text-tabs button{flex:none;border-radius:0;border:0;border-right:1px solid var(--line);border-bottom:2px solid transparent;align-self:stretch;padding:0 12px;font-size:12px}
-.text-workspace .text-tabs button[aria-selected=true]{background:var(--panel);border-bottom-color:var(--ink);font-weight:600}
+.text-workspace .text-tabs{flex:none;max-width:100%;min-width:0}
 .text-workspace .text-tools{height:40px;min-height:40px;flex:none;flex-wrap:nowrap;padding:0 10px;gap:8px;overflow-x:auto}
 .text-workspace .text-tools>.editor-toolbar{flex-wrap:nowrap;flex:none;gap:3px}
 .text-workspace .text-tools>.editor-toolbar+.editor-toolbar{border-left:1px solid var(--line);padding-left:8px}

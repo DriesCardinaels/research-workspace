@@ -10,9 +10,11 @@ import unicodedata
 import uuid
 from urllib.parse import urlencode
 
+from research_workbench.application.source_actions import registered_note_actions
 from research_workbench.domain.errors import ConflictError
-from research_workbench.domain.note_tools import annotations, apply_action, image_link, source_location
+from research_workbench.domain.note_tools import action_input, annotations, apply_action, catalog, image_link, selection, source_location
 from research_workbench.extensions.filetypes import handlers, image_bytes
+from research_workbench.infrastructure.processes.toolbar import run_toolbar
 
 
 class NoteFiles:
@@ -71,8 +73,8 @@ class NoteFiles:
         imported = self.project.import_file(name, raw, parent='images')
         return {**imported, 'markdown': markdown}
 
-    def actions(self, data):
-        """Validate and publish an entire action batch once. Pre: app lock held.
+    def actions(self, data, app):
+        """Validate and publish an entire action batch once. Pre: project session authorized.
         Post: one atomic save or no file change on any failure/dry-run; no review/version
         side effects. Returns proposed/persisted SHA plus reversible snapshots.
         Raises ValueError/ConflictError/OSError for invalid, stale or failed edits.
@@ -82,15 +84,64 @@ class NoteFiles:
                 or type(data.get('dry_run', False)) is not bool or not isinstance(data['actions'], list)
                 or not 1 <= len(data['actions']) <= 100):
             raise ValueError('Send path, sha, 1–100 actions, optional source_document and boolean dry_run.')
-        before = self.read(data['path'], data.get('source_document'))
-        if before['sha'] != data['sha']:
-            raise ConflictError('This note changed. Read its current text and SHA before retrying.', [])
+        path, owner = data['path'], data.get('source_document')
+        with app.lock:
+            if app.projects.get(self.project_id) is not self.project:
+                raise ConflictError('Project session changed during the operation.', [])
+            before = self.read(path, owner)
+            if before['sha'] != data['sha']:
+                raise ConflictError('This note changed. Read its current text and SHA before retrying.', [])
+            links = self._action_links(data['actions'], path, owner)
+        shared = {action['id']: action for action in registered_note_actions()}
+        contracts = {item['id']: item for item in catalog(shared.values())['actions']}
         text = before['text']
-        tree = None
-        for command in data['actions']:
+        for command, link in zip(data['actions'], links):
+            action, options, _ = action_input(command, contracts)
+            if action in shared:
+                start, end = selection(text, command.get('selection')) if shared[action]['requires_selection'] else (0, 0)
+                resolved = {'link': link}
+                if action in ('notes.comment.edit', 'notes.comment.remove'):
+                    entry = next((entry for entry in annotations(text)['comments'] if entry['id'] == options['comment_id']), None)
+                    if entry is None:
+                        raise ConflictError('Comment not found. Read current comments before editing.', [])
+                    start, end = entry['start'], entry['end']
+                    resolved['commentText'] = entry['text']
+                text = run_toolbar({'text': text, 'start': start, 'end': end,
+                                    'command': {'action': action, 'options': options}, 'resolved': resolved})['text']
+            else:
+                text = apply_action(text, command, link)
+            if '\0' in text or len(text.encode('utf-8')) > 10 * 1024 * 1024:
+                raise ValueError('Notes must be UTF-8 text without binary data, at most 10 MB.')
+        digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
+        dry_run = data.get('dry_run', False)
+        with app.lock:
+            if app.projects.get(self.project_id) is not self.project:
+                raise ConflictError('Project session changed during the operation.', [])
+            current = self.project.text_file(path, owner)
+            if current['sha'] != before['sha']:
+                raise ConflictError('This note changed during the operation; no actions were saved.', [])
+            if any(links) and self._action_links(data['actions'], path, owner) != links:
+                raise ConflictError('A linked target changed during the operation; no actions were saved.', [])
+            if not dry_run and text != before['text']:
+                self.project.text_file(path, owner, {'text': text, 'sha': before['sha']})
+        return {'file': before['file'], 'text': text, 'sha': digest, 'base_sha': before['sha'],
+                'persisted': not dry_run, 'changed': text != before['text'], 'offset_encoding': 'unicode-code-points',
+                **annotations(text), 'undo': {'action': 'text.undo', 'options': {'text': before['text']}},
+                'redo': {'action': 'text.redo', 'options': {'text': text}}}
+
+    def _action_links(self, commands, path, owner):
+        """Resolve authorized links before running any text transformations.
+
+        @param commands,path,owner: Batch and note address.
+        @pre Application lock held. @post Notes and links on disk are unchanged.
+        @return list: One link or None for each command. @throws ValueError,FileNotFoundError: Invalid target.
+        """
+        tree, links = None, []
+        for command in commands:
+            action = command.get('action') if isinstance(command, dict) else None
+            options = command.get('options', {}) if isinstance(command, dict) else {}
             link = None
-            if isinstance(command, dict) and command.get('action') == 'notes.pdfSource':
-                options = command.get('options', {})
+            if action == 'notes.pdfSource':
                 if not isinstance(options, dict):
                     raise ValueError('PDF source options must be an object.')
                 document = self.pdf_document(options.get('document'))
@@ -99,25 +150,12 @@ class NoteFiles:
                     raise ValueError('Provide a positive physical PDF page number. Use note-sources/locate to find an unknown page.')
                 href = source_location(self._pdf_url(document) + '#page=' + str(page), options.get('color', 'blue'), options.get('match'), options.get('kind'))
                 link = '[' + ('Context' if options.get('kind') == 'context' else 'Source') + ' p. ' + str(page) + '](' + href + ')'
-            if isinstance(command, dict) and command.get('action') == 'notes.fileSource':
+            if action in ('notes.fileSource', 'notes.insertImage'):
                 if tree is None:
                     tree = self.project.tree()['children']
-                link = self._file_link(tree, command.get('options'))
-            if isinstance(command, dict) and command.get('action') == 'notes.insertImage':
-                if tree is None:
-                    tree = self.project.tree()['children']
-                link = self._image_link(tree, command.get('options'), data['path'], data.get('source_document'))
-            text = apply_action(text, command, link)
-            if '\0' in text or len(text.encode('utf-8')) > 10 * 1024 * 1024:
-                raise ValueError('Notes must be UTF-8 text without binary data, at most 10 MB.')
-        digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
-        dry_run = data.get('dry_run', False)
-        if not dry_run and text != before['text']:
-            self.project.text_file(data['path'], data.get('source_document'), {'text': text, 'sha': before['sha']})
-        return {'file': before['file'], 'text': text, 'sha': digest, 'base_sha': before['sha'],
-                'persisted': not dry_run, 'changed': text != before['text'], 'offset_encoding': 'unicode-code-points',
-                **annotations(text), 'undo': {'action': 'text.undo', 'options': {'text': before['text']}},
-                'redo': {'action': 'text.redo', 'options': {'text': text}}}
+                link = self._file_link(tree, options) if action == 'notes.fileSource' else self._image_link(tree, options, path, owner)
+            links.append(link)
+        return links
 
     def _image_link(self, tree, options, note_path, note_owner):
         """Resolve a visible image in the note's own authorized source root.

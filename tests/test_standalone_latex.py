@@ -133,6 +133,26 @@ class StandaloneLatexTests(unittest.TestCase):
         code, body = self.request('GET', '/api/projects/' + self.key + result['preview'])
         self.assertEqual(code, 200); self.assertEqual(body, sample_pdf())
 
+    def test_tab_build_resolves_root_without_entering_git_review(self):
+        """A tab build keeps Git-backed source editable and reuses its PDF on the next build."""
+        head, index = self.git_source()
+        (self.folder / 'sections').mkdir()
+        (self.folder / 'sections/intro.tex').write_text('% !TeX root = ../main.tex\nIntroduction')
+        body = {'path': 'sections/intro.tex', 'link': False}
+        with patch.object(self.project.drafts, 'latexmk', side_effect=self.build) as compiler:
+            tab = self.call('POST', '/latex/compile', body)
+            self.assertEqual(compiler.call_args.args[1], 'main.tex')
+            self.assertFalse(tab['linked'])
+            self.assertEqual(tab['main'], 'main.tex')
+            self.assertEqual(tab['file'], body['path'])
+            self.call('GET', '/text-file?path=sections%2Fintro.tex')
+            self.assertEqual(self.request('GET', '/api/projects/' + self.key + tab['preview']), (200, sample_pdf()))
+            standard = self.call('POST', '/latex/compile', {'path': 'main.tex'})
+        self.assertTrue(standard['linked'])
+        self.assertEqual(standard['document']['id'], tab['document']['id'])
+        self.assertEqual(standard['document']['source_commit'], head)
+        self.assertEqual((self.folder / '.git/index').read_bytes(), index)
+
     def test_failed_build_leaves_editor_and_previous_pdf_intact(self):
         """@pre Successful preview followed by compiler failure. @post Existing PDF/source retained.
         @return None. @throws AssertionError: Partial failed publication.
@@ -164,6 +184,7 @@ class StandaloneLatexTests(unittest.TestCase):
         with patch.object(self.project.drafts, 'latexmk') as compiler:
             self.call('POST', '/latex/compile', {'path': '../outside.tex'}, status=400)
             self.call('POST', '/latex/compile', {'path': 'main.tex', 'extra': True}, status=400)
+            self.call('POST', '/latex/compile', {'path': 'main.tex', 'link': 'false'}, status=400)
             self.call('POST', '/latex/compile', {'path': 'main.tex'}, status=403, token=False)
             self.assertFalse(compiler.called)
 

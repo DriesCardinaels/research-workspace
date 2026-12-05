@@ -25,6 +25,7 @@
   }));
   window.EditorTools.registry.contribute('json.tools', {
     id: 'json.validate', label: 'Validate JSON', icon: 'code', showText: true,
+    content: { fileTypes: ['json'], requiresSelection: false },
     /** Validate the current buffer through its public session capability.
      * @param {object} context Active session and status callback.
      * @pre JSON buffer is active. @post Text, numeric spellings, duplicate keys and history are untouched.

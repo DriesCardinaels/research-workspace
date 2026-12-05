@@ -151,6 +151,7 @@
   window.EditorTools.icons.register('sort-entries', 'M4 5h9 M4 10h7 M4 15h5 M4 20h3 M18 4v16 M14 16l4 4 4-4');
   window.EditorTools.registry.contribute('bibtex.tools', {
     id: 'bibliography.sort-entries', label: 'Sort entries',
+    content: { fileTypes: ['bibtex'], requiresSelection: false, edit: BibtexSorting.edit },
     info: 'Sort citation keys A–Z within independent sections. Preserve comments, macros and cross-reference order.',
     icon: 'sort-entries', showText: true,
     available: ({ fileType }) => fileType === 'bibtex',

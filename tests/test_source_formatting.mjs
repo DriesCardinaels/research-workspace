@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 const element = () => ({
-  attrs: {}, children: [], style: {}, classList: { toggle() {} },
+  attrs: {}, children: [], style: {}, classList: { add() {}, toggle() {} },
   setAttribute(key, value) { this.attrs[key] = value; this[key] = value; },
   append(...children) { this.children.push(...children); },
   appendChild(child) { this.children.push(child); return child; },
@@ -17,7 +17,7 @@ const document = { createElement: element, createTextNode: (text) => ({ textCont
 const window = { DraftMatch: {}, document, addEventListener() {} };
 const preferences = new Map();
 const localStorage = { getItem: (key) => preferences.get(key) ?? null, setItem: (key, value) => preferences.set(key, value) };
-const context = vm.createContext({ window, localStorage, document, navigator: { userAgent: '', platform: '' }, setTimeout, clearTimeout });
+const context = vm.createContext({ window, localStorage, document, navigator: { userAgent: '', platform: '' }, setTimeout, clearTimeout, ResizeObserver: class { observe() {} disconnect() {} } });
 vm.runInContext(readFileSync(new URL('../static/vendor/codemirror/codemirror.min.js', import.meta.url), 'utf8'), context);
 vm.runInContext(withBuiltInTools(readFileSync(new URL('../static/toolbar.js', import.meta.url), 'utf8')), context);
 vm.runInContext(withToolRuntime(readFileSync(new URL('../static/workspace.js', import.meta.url), 'utf8')), context);
@@ -111,7 +111,6 @@ await assert.rejects(() => workspace.save(), /Conflict/);
 assert.equal(workspace.files.get(workspace.file).saved, '@article{k,title={unfinished}', 'failed saves retain the previous saved baseline');
 assert.equal(doc.getValue(), expected, 'formatted edits survive a failed save');
 
-workspace.getToolbarControl = () => element();
 workspace.runToolbarCommand = command => command();
 const toolbar = window.EditorTools.registry.mount('workspace.source', {owner: workspace, view: 'source'}, 'Source tools');
 const formatControl = toolbar.element.children.find(wrapper => wrapper.children[0].textContent === 'Format file');

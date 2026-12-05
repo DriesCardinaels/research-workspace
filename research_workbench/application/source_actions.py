@@ -1,70 +1,55 @@
 """Revision-checked toolbar transactions for standalone and linked source files."""
 import hashlib
-from html.parser import HTMLParser
 from pathlib import Path
-import re
 import shutil
-import unicodedata
 
 from research_workbench.domain.errors import ConflictError
 from research_workbench.domain.note_tools import catalog as note_catalog, selection
+from research_workbench.extensions.filetypes import handlers as file_handlers
 from research_workbench.infrastructure.processes.toolbar import run_toolbar
 
 LIMIT = 10 * 1024 * 1024
+SNAPSHOT_ACTIONS = {
+    'text.save': 'Save source snapshot',
+    'text.undo': 'Undo API edit',
+    'text.redo': 'Redo API edit',
+}
 
 
-class HeadingText(HTMLParser):
-    """Extract heading text while ignoring script/style content; never render HTML."""
+def registered_actions():
+    """Read installed content actions and resolve their file types to catalog extensions.
 
-    def __init__(self):
-        """@param None. @pre None. @post Empty parser. @return None. @throws None."""
-        super().__init__(convert_charrefs=True)
-        self.parts, self.hidden = [], 0
-
-    def handle_starttag(self, tag, attrs):
-        """@param tag,attrs: Parser tokens. @pre Parsing. @post Unsafe text hidden.
-        @return None. @throws None. Related: heading-only plain text extraction.
-        """
-        if tag in ('script', 'style'):
-            self.hidden += 1
-
-    def handle_endtag(self, tag):
-        """@param tag: Closing tag. @pre Parsing. @post Visibility restored.
-        @return None. @throws None. Related: handle_starttag.
-        """
-        if tag in ('script', 'style'):
-            self.hidden = max(0, self.hidden - 1)
-
-    def handle_data(self, data):
-        """@param data: Literal text. @pre Parsing. @post Visible text collected.
-        @return None. @throws None. Related: contents.
-        """
-        if not self.hidden:
-            self.parts.append(data)
-
-
-def contents(headings, text):
-    """Build TOC from the same Marked block headings used by the browser.
-    @param headings,text: Worker heading HTML and original source.
-    @pre Trusted parser output. @post Source unchanged; duplicate slugs disambiguated.
-    @return str: Navigation snippet. @throws None. Related: MarkdownPreview.contents.
+    @pre Installed modules are trusted. @post No project data is read or changed.
+    @return list: Worker-backed action descriptors. @throws ValueError,OSError: Worker failure.
     """
-    newline = '\r\n' if '\r\n' in text else '\n'
-    used, lines = set(), []
-    for heading in headings:
-        reader = HeadingText()
-        reader.feed(heading['html'])
-        title = ''.join(reader.parts)
-        base = ''.join(char for char in title.lower() if unicodedata.category(char)[0] in ('L', 'M', 'N')
-                       or unicodedata.category(char) == 'Pc' or char == '-' or char.isspace()).replace(' ', '-')
-        slug, count = base, 0
-        while slug in used:
-            count += 1
-            slug = base + '-' + str(count)
-        used.add(slug)
-        title = re.sub(r'([\[\]\\])', r'\\\1', title)
-        lines.append('  ' * max(0, heading['depth'] - 2) + '- [' + title + '](#' + slug + ')')
-    return newline + newline.join(lines) + newline
+    if not shutil.which('node'):
+        return []
+    extensions = {filetype['id']: filetype['extensions'] for filetype in file_handlers.catalog()['types']}
+    return [{**action, 'extensions': [suffix for filetype in action['file_types'] for suffix in extensions.get(filetype, [])]}
+            for action in run_toolbar({'kind': 'catalog'})['actions']]
+
+
+def note_action_catalog():
+    """Expose note endpoint contracts, including installed shared browser operations.
+
+    @pre Local read authorized. @post No project data is read or changed.
+    @return dict: Note actions and request schema. @throws None when the worker is unavailable.
+    """
+    return note_catalog(registered_note_actions())
+
+
+def registered_note_actions():
+    """Read shared note actions when the worker is available.
+
+    @pre Installed modules are trusted. @post No project data is read or changed.
+    @return list: Note action definitions, empty when the runtime cannot load them.
+    @throws None for missing or unavailable worker.
+    """
+    try:
+        return [action for action in registered_actions() if action['notes'] and '.txt' in action['extensions']]
+    except (ValueError, OSError):
+        # Notes predate the worker and retain their built-in Python implementation.
+        return []
 
 
 def action_catalog():
@@ -74,18 +59,14 @@ def action_catalog():
     Related: GET /api/source-tools, SourceActions.
     """
     available = shutil.which('node') is not None
-    actions = run_toolbar({'kind': 'catalog'})['actions'] if available else []
-    for item in actions:
-        action = item['id']
-        item['extensions'] = (['.md', '.markdown'] if action.startswith('markdown.') else
-                              ['.json'] if action == 'json.validate' else ['.bib'] if action in
-                              ('source.format-file', 'bibliography.sort-entries') else ['.tex'])
-        item['requires_selection'] = action not in ('source.format-file', 'bibliography.sort-entries', 'json.validate')
-        item['options'] = ['rows', 'columns', 'alignment', 'caption', 'label'] if action == 'source.table' else []
-    actions.extend({'id': action, 'label': label, 'extensions': ['.tex', '.bib', '.md', '.markdown', '.json'],
+    filetypes = file_handlers.catalog()['types']
+    actions = [{key: value for key, value in item.items() if key not in ('notes', 'file_types')}
+               for item in registered_actions() if not item['notes']]
+    editable_extensions = [extension for filetype in filetypes if filetype.get('capabilities', {}).get('text')
+                           for extension in filetype['extensions']]
+    actions.extend({'id': action, 'label': label, 'extensions': editable_extensions.copy(),
                     'requires_selection': False, 'options': ['text'], 'requires_runtime': False}
-                   for action, label in [('text.save', 'Save source snapshot'), ('text.undo', 'Undo API edit'),
-                                         ('text.redo', 'Redo API edit')])
+                   for action, label in SNAPSHOT_ACTIONS.items())
     schema = note_catalog()['request_schema']
     schema['properties']['actions']['items']['properties']['action']['enum'] = [item['id'] for item in actions]
     return {'version': 1, 'available': available, 'dependency': 'Node.js 18+ on PATH; bundled browser algorithms; no npm install',
@@ -104,7 +85,7 @@ def capabilities():
     @return dict: Discoverable coverage map. @throws ValueError,OSError: Worker failure.
     Related: llms.txt and API.md; P/D are client-resolved project/document base paths.
     """
-    return {'version': 1, 'source_tools': action_catalog(), 'note_tools': note_catalog(),
+    return {'version': 1, 'source_tools': action_catalog(), 'note_tools': note_action_catalog(),
             'families': [
                 {'id': 'project', 'routes': ['GET /api/projects', 'POST /api/projects', 'GET P/tree', 'POST P/reload',
                     'POST P/imports/file', 'POST P/imports/directory', 'POST P/entries', 'PATCH P/entries',
@@ -184,19 +165,19 @@ class SourceActions:
                     or not isinstance(command.get('action'), str) or not isinstance(command.get('options', {}), dict)):
                 raise ValueError('Each action accepts action, selection and options.')
             action, options = command['action'], command.get('options', {})
-            if action in ('text.save', 'text.undo', 'text.redo'):
+            descriptor = descriptors.get(action)
+            if descriptor is None or suffix not in descriptor['extensions']:
+                raise ValueError('Unknown or incompatible source action: ' + action)
+            if action in SNAPSHOT_ACTIONS:
                 if set(options) != {'text'} or not isinstance(options['text'], str):
                     raise ValueError('Snapshot actions require options.text.')
                 text = options['text']
             else:
-                descriptor = descriptors.get(action)
-                if descriptor is None or suffix not in descriptor['extensions']:
-                    raise ValueError('Unknown or incompatible source action: ' + action)
                 if set(options) - set(descriptor['options']):
                     raise ValueError('Unsupported options for ' + action)
                 start, end = selection(text, command.get('selection')) if descriptor['requires_selection'] else (0, 0)
                 result = run_toolbar({'text': text, 'command': command, 'start': start, 'end': end})
-                text = text[:start] + contents(result['headings'], text) + text[end:] if 'headings' in result else result['text']
+                text = result['text']
             if '\0' in text or len(text.encode('utf-8')) > LIMIT:
                 raise ValueError('Source must contain no NUL bytes and fit within 10 MB.')
         with self.app.lock:

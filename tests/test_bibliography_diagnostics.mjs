@@ -58,7 +58,7 @@ function harness({text = source, storage, scope = 'test', provider} = {}) {
     return {state:'matched',warnings:[{code:'openalex-year',field:'year',key:data.key,
       message:'Possible year mismatch: bibliography “2025”; OpenAlex “2026”.',url:'https://openalex.org/W123'}]};
   }};
-  owner.cm = {posFromIndex:index=>doc.posFromIndex(index),markText:(...args)=>doc.markText(...args),
+  owner.cm = {operation:callback=>callback(),posFromIndex:index=>doc.posFromIndex(index),markText:(...args)=>doc.markText(...args),
     addLineWidget:(line,node)=>{
       const widget={line,node,cleared:false,clear(){this.cleared=true;}};widgets.push(widget);return widget;
     }};
@@ -82,7 +82,15 @@ assert.deepEqual(Array.from(duplicates.doc.getAllMarks(),mark=>{
   const {from,to}=mark.find();return duplicates.doc.getRange(from,to);
 }),['k','k']);
 assert.ok(duplicates.widgets.filter(w=>!w.cleared).length===2,'warnings render inline at both entries');
+const copied = [];
+context.navigator.clipboard = {writeText: async text => copied.push(text)};
+await window.EditorTools.Tool.activate(duplicates.widgets.filter(w=>!w.cleared)[0].node.children[0].children[1]);
+assert.deepEqual(copied, [duplicates.latest.warnings[0].message]);
+await duplicates.owner.runBibliographyOperation('copy');
+assert.equal(copied[1], duplicates.latest.warnings.map(w => w.key + ': ' + w.message).join('\n'));
 duplicates.latest.state.onSuppress(duplicates.latest.warnings[0]);
+await duplicates.owner.runBibliographyOperation('copy');
+assert.equal(copied.length, 2, 'suppressed warnings leave the clipboard untouched');
 assert.equal(duplicates.latest.warnings.length,0,'duplicate suppression applies to this key and rule');
 assert.equal(duplicates.latest.state.suppressed,1);
 assert.equal(duplicates.doc.getValue(),source+'\r\n@book{k,title={Other},year=2024}','suppression never edits source');
@@ -121,6 +129,18 @@ assert.equal(restored.calls.filter(c=>c.path.includes('openalex')).length,0,'aut
 await restored.controller.refresh(true);
 assert.equal(restored.calls.filter(c=>c.path.includes('openalex')).length,1,'explicit recheck works while automatic checks are paused');
 metadata.controller.dispose();restored.controller.dispose();
+
+// Reopening a bibliography with cached checks should paint once per phase.
+const bulk = harness({text:Array.from({length:150}, (_, i) => source.replace('{k,', '{key' + i + ',')).join('\n')});
+await bulk.controller.refresh();
+let paints = 0;
+const renderBulk = bulk.owner.renderBibliographyDiagnostics.bind(bulk.owner);
+bulk.owner.renderBibliographyDiagnostics = (...args) => { paints++; renderBulk(...args); };
+await bulk.controller.refresh();
+assert.equal(bulk.latest.warnings.length,150);
+assert.equal(bulk.latest.state.checked,150);
+assert.equal(paints,2,'cached warnings are published together after local checks');
+bulk.controller.dispose();
 
 const failure = harness({provider:async()=>{throw new Error('OpenAlex rate limit reached. Try again later.');}});
 await failure.controller.refresh();

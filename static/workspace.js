@@ -44,7 +44,6 @@
       window.EditorTools.ToolInfo.apply(e, { label: attrs['aria-label'], info: attrs.title || attrs['aria-label'] }, true);
     return e;
   }
-  let compileMenuId = 0;
   const NO_SYNC = 'Hide images is on: this PDF has no figures, so source and PDF positions do not match. Turn off Hide images to go between them.';
   // "5 figure, 1 teaserfigure" → readable text for the Hide images tooltip.
   function removedText(removed) {
@@ -65,12 +64,9 @@
   // Formatting commands for the source editor. Each wraps the selection (or inserts an empty
   // pair at the cursor) and unwraps text that is already wrapped. `join` replaces the spaces
   // before the command: '~' ties a citation or reference to the previous word, '' attaches a footnote.
-  const IS_MAC = /Mac|iPhone|iPad/.test(typeof navigator === 'undefined' ? '' : navigator.platform || '');
-  const keyHint = (k) => (IS_MAC ? '⌘' + k.replace('Alt-', '⌥') : 'Ctrl+' + k.replace('Alt-', 'Alt+'));
   const ICONS = window.EditorTools ? Object.fromEntries(Object.entries({
     bold:'bold', emph:'italic', code:'code', quote:'quote', cite:'citation', ref:'link',
-    footnote:'footnote', note:'comment', more:'more', comment:'commentLines',
-    refresh:'refresh', chevronDown:'chevronDown', close:'close', pin:'pin',
+    footnote:'footnote', comment:'commentLines',
   }).map(([key, name]) => [key, window.EditorTools.icons.markup(name)])) : {};
   const WRAPS = {
     bold: { name: 'Bold', open: '\\textbf{', close: '}', label: 'Bold', key: 'B', group: 'text' },
@@ -85,10 +81,12 @@
   if (window.EditorTools) {
     for (const [id, definition] of Object.entries(WRAPS)) window.EditorTools.sourceCommands.register({
       id, name: definition.name, label: `${definition.label} — ${definition.join || ''}${definition.open}…${definition.close}`,
+      content: { fileTypes: ['latex'], edit: (text, from, to) => wrapEdit(text, from, to, definition) },
       icon: ICONS[id], group: definition.group, key: definition.key, execute: workspace => workspace.wrap(id),
     });
     window.EditorTools.sourceCommands.register({ id: 'comment', name: 'Comment out %',
       label: 'Comment out the selected lines with %, or uncomment them', icon: ICONS.comment,
+      content: { fileTypes: ['latex'], edit: commentEdit },
       group: 'lines', key: '/', execute: workspace => workspace.toggleComment() });
   }
   // Pure edit on the whole text: returns the range to replace, its new text and the new selection.
@@ -254,6 +252,7 @@
     }
     return popup;
   }
+  const bibliographyTextCache = new WeakMap();
   const bibliographyToolStates = new WeakMap();
   class Workspace {
     /** Calculate a formatting edit using a public command identifier.
@@ -399,7 +398,7 @@
      * @param {string} base Project API route. @pre Same project root.
      * @post Source buffers and histories survive. @return {void} Nothing. @throws {void} None.
      */
-    reconnect(base) { this.#sourceSession?.reconnect(base); }
+    reconnect(base) { if (this.#sourceSession) { this.#sourceSession.reconnect(base); this.o.base = base; } }
 
     say(text, err) { if (!this.destroyed) this.o.message(text, err); }
     get unsaved() { return buffersFor(this).unsaved; }
@@ -418,7 +417,7 @@
       if (this.destroyed) return;
       if (headerSlot && this.headerTools) {
         this.o.headerSlot = headerSlot;
-        headerSlot.replaceChildren(this.headerTools);
+        if (headerSlot.firstChild !== this.headerTools) headerSlot.replaceChildren(this.headerTools);
       }
       await new Promise((resolve, reject) => requestAnimationFrame(() => {
         try {
@@ -428,10 +427,13 @@
       }));
     }
 
-    // Open a linked workspace and restore its source view after loading the first file.
-    // Requires API/status and shell controls; leaves editable buffers intact. API/build errors
-    // propagate to the caller. setSourceMode loads all backing buffers for the paper view.
-    async open(status) {
+    /** Open the workspace and load its first source file.
+     * @param {object} status Optional loaded source metadata.
+     * @param {object} options buildOnOpen controls the initial linked paper build when a PDF is absent.
+     * @pre The workspace API is configured. @post The source and any available PDF are mounted.
+     * @returns {Promise<void>} Opening completion. @throws {Error} Read, render or build setup failure.
+     */
+    async open(status, { buildOnOpen = true } = {}) {
       this.status = status || await this.api('');
       if (!this.status.linked && !this.status.source_only) return this.renderLink();
       this.renderShell();
@@ -442,27 +444,23 @@
       this.loadCitations();
       this.readingOrder().then((o) => { this.fileOrder = o; }).catch(() => {});
       if (this.status.draft_pdf) await this.loadPdf();
-      else if (!this.status.source_only) await this.compile();
+      else if (!this.status.source_only && buildOnOpen) await this.compile();
     }
 
     async destroy() {
       this.destroyed = true;
+      this.headerTools?.remove();
       this.spelling?.dispose();
       citationPopups.get(this)?.dispose();
       buildControllers.get(this)?.dispose();
       sourceBuffers.get(this)?.dispose();
       reviewStates.get(this)?.dispose();
-      for (const toolbar of [...(this.toolbars || []), ...this.#fileToolbars]) toolbar.dispose?.();
-      this.#fileToolbars = [];
+      this.disposeToolbars();
       this.bibDiagnostics?.dispose();
       this.clearBibliographyDiagnostics();
       this.closeTabMenu();
       clearTimeout(this.paperTimer);
       clearTimeout(this.liveTimer);
-      this.formatObs?.disconnect();
-      this.cleanupCompileMenu?.();
-      if (this.compileMenu?.matches(':popover-open')) this.compileMenu.hidePopover();
-      if (this.onOutside) document.removeEventListener('pointerdown', this.onOutside);
       await this.pdf?.destroy();
       this.pdf = null;
     }
@@ -470,6 +468,9 @@
     // ------------------------------------------------------------ link form
     renderLink() {
       const s = this.status;
+      this.disposeToolbars();
+      this.headerTools?.remove();
+      this.headerTools = null;
       const root = h('input', { id: 'draftRoot', value: s.root || '..', autocomplete: 'off' });
       const main = h('input', { id: 'draftMain', value: s.main || 'main.tex', autocomplete: 'off' });
       const commit = h('input', { id: 'draftCommit', value: s.source_commit || '', placeholder: 'e.g. c1e375f', autocomplete: 'off' });
@@ -490,71 +491,23 @@
     }
 
     // ------------------------------------------------------------ layout
-    /** Build the compile action's native overflow menu.
-     * @param {void} none No arguments.
-     * @pre Recompile button and shared icon catalog are initialized.
-     * @post One joined control and its keyboard-accessible top-layer menu are created.
-     * @return {HTMLElement} Compile controls retained across PDF reloads.
-     * @throws {Error} DOM initialization failure; workspace mounting handles it.
-     */
-    compileOptions() {
-      const id = `ws-compile-options-${++compileMenuId}`;
-      this.activeCompileBtn = h('button', { type: 'button', text: 'Compile active file',
-        tool: { id: 'workspace.compile-active', label: 'Compile active file', showText: true, execute: () => { this.compileMenu.hidePopover(); this.o.action(() => this.compileActiveFile()); }  }});
-      // A native popover enters the top layer, escaping the horizontally scrolling header.
-      // Its native invoker handles keyboard activation, Escape, outside clicks and focus return.
-      this.compileMenu = h('div', { id, class: 'ws-compile-options', popover: 'auto' }, this.activeCompileBtn);
-      const chevron = h('span', { class: 'ws-compile-chevron', 'aria-hidden': 'true' });
-      chevron.innerHTML = ICONS.chevronDown;
-      this.compileArrow = h('button', { type: 'button', class: 'ws-recompile ws-compile-arrow',
-        title: 'More compile options', 'aria-label': 'More compile options', 'aria-expanded': 'false',
-        'aria-controls': id, popovertarget: id }, chevron);
-      const position = () => {
-        if (!this.compileMenu.matches(':popover-open')) return;
-        const anchor = controls.getBoundingClientRect();
-        this.compileMenu.style.width = `${Math.min(anchor.width, window.innerWidth - 16)}px`;
-        const menu = this.compileMenu.getBoundingClientRect();
-        this.compileMenu.style.left = `${Math.max(8, Math.min(anchor.left, window.innerWidth - menu.width - 8))}px`;
-        this.compileMenu.style.top = `${Math.max(8, Math.min(anchor.bottom - 1, window.innerHeight - menu.height - 8))}px`;
-      };
-      this.cleanupCompileMenu = () => {
-        window.removeEventListener('resize', position);
-        document.removeEventListener('scroll', position, true);
-      };
-      this.compileMenu.addEventListener('beforetoggle', (e) => {
-        this.compileArrow.setAttribute('aria-expanded', String(e.newState === 'open'));
-        controls.setAttribute('data-open', String(e.newState === 'open'));
-        if (e.newState === 'closed') this.cleanupCompileMenu();
-      });
-      this.compileMenu.addEventListener('toggle', () => {
-        if (!this.compileMenu.matches(':popover-open')) return;
-        position();
-        window.addEventListener('resize', position);
-        document.addEventListener('scroll', position, true);
-        if (this.compileArrow.matches(':focus-visible')) this.activeCompileBtn.focus();
-      });
-      const controls = h('div', { class: 'ws-compile-controls' }, this.recompileBtn, this.compileArrow, this.compileMenu);
-      return controls;
-    }
-
     /** Compose view-owned pane bars from registered tools.
      * @param {void} none No arguments.
-     * @pre Workspace controls, file tabs and status bar are initialized.
+     * @pre Workspace status, file tabs and status bar are initialized.
      * @post Review controls are mounted in the footer, build controls in the stable PDF header,
      * and source tools beneath the file strip. Controls survive PDF reloads and view switches.
      * @return {HTMLElement} Source header containing file tabs and source tools only.
      * @throws {Error|TypeError} Tool registration, creation or capability failures propagate to open().
      */
     createPaneBars() {
+      this.disposeToolbars();
       const context = { owner: this, view: this.view, publicContext: this.getToolCapabilities(), keyTarget: this.root };
-      this.toolbars = [
-        window.EditorTools.registry.mount('workspace.actions', context, 'Comments and changes'),
-        window.EditorTools.registry.mount('workspace.build', context, 'Build PDF'),
-        window.EditorTools.registry.mount('workspace.source', context, 'Source tools'),
-      ];
+      this.toolbars = [];
+      for (const [area, label] of [['workspace.actions', 'Comments and changes'], ['workspace.build', 'Build PDF'], ['workspace.source', 'Source tools']]) {
+        this.toolbars.push(window.EditorTools.registry.mount(area, context, label));
+      }
       const [actions, build, source] = this.toolbars;
       source.element.classList.add('ws-source-tools');
-      this.formatObs?.observe(source.element);
       build.element.classList.add('ws-pdf-build');
       actions.element.classList.add('ws-review-actions');
       this.statusBar.prepend(actions.element);
@@ -570,6 +523,17 @@
     #fileToolHost;
     #fileToolbars = [];
     #fileToolType;
+    /** Release mounted toolbars when the workspace shell is replaced or closed.
+     * @pre The workspace may be unmounted. @post Contributions no longer own live controls.
+     * @returns {void} Nothing. @throws {Error} A contribution fails to dispose.
+     */
+    disposeToolbars() {
+      for (const toolbar of [...(this.toolbars || []), ...this.#fileToolbars]) toolbar.dispose();
+      this.toolbars = null;
+      this.#fileToolbars = [];
+      this.#fileToolHost = null;
+      this.#fileToolType = undefined;
+    }
     /** Compose additional filetype-owned toolbars without changing the shell.
      * @param {void} none No arguments. @pre Source header is initialized.
      * @post Current provider's contributions are mounted; previous contributions are disposed.
@@ -595,29 +559,15 @@
         const f = this.filePick.value; this.filePick.value = '';
         if (f) this.o.action(() => this.openFile(f));
       } });
-      const recompileIcon = h('span', { class: 'ws-recompile-icon', 'aria-hidden': 'true' });
-      recompileIcon.innerHTML = ICONS.refresh;
-      this.recompileBtn = h('button', { class: 'ws-recompile', 'aria-label': 'Recompile', title: 'Save all files and recompile (⌘/Ctrl+Enter)', tool: { id: 'workspace.compile', label: 'Recompile', showText: true, execute: () => this.compile()  }},
-        recompileIcon, this.recompileLabel = h('span', { text: 'Recompile' }));
-      this.compileControls = this.compileOptions();
       this.buildInfo = h('button', { class: 'ws-build', 'aria-live': 'polite', title: 'Show the build log', tool: { id: 'workspace.toggle-log', label: 'Show build log', showText: true, execute: () => this.toggleLog()  }});
       // Live: save and recompile after a pause in typing. Never commits.
       this.live = store.get('live', 'true') === 'true';
       const liveBox = h('input', { type: 'checkbox', checked: this.live || null, onchange: (e) => { this.live = e.target.checked; store.set('live', this.live); this.renderBuild(); if (this.live) this.scheduleLive(); } });
       this.liveToggle = h('label', { class: 'ws-live', title: 'Save and recompile automatically about 2 seconds after you stop typing. Nothing is committed.' }, liveBox, ' Live');
       this.promoteBtn = h('button', { class: 'ws-promote', tool: { id: 'workspace.save-version', label: 'Save as version', showText: true, execute: ({ event: event }) => { event.currentTarget.closest('dialog')?.close(); this.o.action(() => this.promote()); }  }});
-      this.reviewBtn = h('button', { class: 'ws-toggle' + (this.reviewOpen ? ' on' : ''), 'aria-pressed': String(this.reviewOpen), title: 'Show or hide comments and changes',
-        tool: { id: 'workspace.toggle-comments', label: 'Comments', showText: true, execute: () => { this.reviewOpen = !this.reviewOpen; store.set('review', this.reviewOpen); if (this.reviewOpen && this.view === 'pdf') this.setView('both'); this.layout(); }  }});
-      // Changes: show or hide the change marks in the source and on the PDF, to read without them. The list is unaffected.
       this.showChanges = store.get('changes', 'true') === 'true';
-      this.changesBtn = h('button', { class: 'ws-toggle' + (this.showChanges ? ' on' : ''), 'aria-pressed': String(this.showChanges), text: 'Changes',
-        title: 'Show or hide the change marks in the source and on the PDF (the Changes list stays)',
-        tool: { id: 'workspace.toggle-changes', label: 'Changes', showText: true, execute: () => {
-          this.showChanges = !this.showChanges; store.set('changes', this.showChanges);
-          this.changesBtn.classList.toggle('on', this.showChanges); this.changesBtn.setAttribute('aria-pressed', String(this.showChanges));
-          this.applyMarks(); this.placeMarks();
-        }  }});
       // Which panes show: source, PDF or both side by side.
+      if (!this.reviewAvailable()) this.reviewOpen = false;
       this.view = this.status.source_only ? 'both' : (['both', 'source', 'pdf'].includes(store.get('view', 'both')) ? store.get('view', 'both') : 'both');
       const viewBtn = (v, label, title) => h('button', { 'data-view': v, title, text: label, tool: { id: 'workspace.change-view', label: label, showText: true, execute: () => this.setView(v)  }});
       this.viewSwitch = h('div', { class: 'ws-view', role: 'group', 'aria-label': 'Layout' },
@@ -633,10 +583,6 @@
         text: 'Entire paper', 'aria-pressed': 'false',
         title: 'Edit the entire paper with inputs expanded, linked comments and whole-paper writing scores',
         tool: { id: 'workspace.source-mode', label: 'Entire paper', showText: true, execute: () => this.o.action(() => this.setSourceMode(this.entire ? 'files' : 'entire'))  }});
-      this.formatControls = this.formatBar();
-      this.commentBtn = this.commentButton();
-      this.referencesBtn = h('button', { class: 'ws-tool ws-references', 'aria-label': 'Reference check', title: 'Check a linked bibliography entry against OpenAlex', tool: { id: 'workspace.references', label: 'Reference check', showText: true, execute: () => this.o.action(() => window.openBibliography(this))  }});
-      this.referencesBtn.innerHTML = ICONS.cite + '<span class="ws-references-label">Reference check</span>';
       const sourceHeader = this.createPaneBars();
 
       this.editorHost = h('div', { class: 'ws-editor' });
@@ -667,19 +613,24 @@
           () => this.commentFromSource()));
       this.main = h('div', { class: 'ws-main' }, this.left, this.split, this.right);
       this.root.replaceChildren(this.main, this.statusBar, this.log);
-      // Detached candidates keep controls locally until mount() commits navigation.
-      this.root.prepend(this.headerTools);
+      // An attached workspace can place its controls before any source or PDF reads finish.
+      // Detached candidates keep their controls local until mount commits navigation.
+      if (this.root.isConnected && this.o.headerSlot) this.o.headerSlot.replaceChildren(this.headerTools);
+      else this.root.prepend(this.headerTools);
       this.bindSplit();
 
       const saveSource = new window.EditorTools.Tool({ id: 'workspace.save-source', label: 'Save source', showText: true, execute: () => this.run(() => this.save()) });
       const completeCitation = new window.EditorTools.Tool({ id: 'workspace.complete-citation', label: 'Search linked citations', showText: true, execute: () => this.updateCitePop(true) });
+      const runRegistered = (area, id) => () => window.EditorTools.registry.execute(area, id, { owner: this });
+      const recompile = runRegistered('workspace.build', 'workspace.compile');
+      const comment = runRegistered('workspace.source', 'workspace.comment-selection');
       this.cm = CodeMirror(this.editorHost, {
         mode: 'stex', lineNumbers: true, lineWrapping: true, gutters: ['ws-gutter', 'CodeMirror-linenumbers'],
         viewportMargin: 30, spellcheck: false, inputStyle: 'contenteditable',
         extraKeys: {
           'Cmd-S': () => saveSource.invoke(), 'Ctrl-S': () => saveSource.invoke(),
-          'Cmd-Enter': () => window.EditorTools.Tool.activate(this.recompileBtn), 'Ctrl-Enter': () => window.EditorTools.Tool.activate(this.recompileBtn),
-          'Cmd-Alt-M': () => window.EditorTools.Tool.activate(this.commentBtn), 'Ctrl-Alt-M': () => window.EditorTools.Tool.activate(this.commentBtn),
+          'Cmd-Enter': recompile, 'Ctrl-Enter': recompile,
+          'Cmd-Alt-M': comment, 'Ctrl-Alt-M': comment,
           ...Object.fromEntries(window.EditorTools.sourceCommands.list().filter(command => command.key).flatMap(command =>
             ['Cmd-', 'Ctrl-'].map(prefix => [prefix + command.key, () => this.runToolbarCommand(() => window.EditorTools.sourceCommands.execute(command.id, this))]))),
           'Ctrl-Space': () => completeCitation.invoke(),
@@ -711,8 +662,7 @@
       this.bibDiagnostics?.dispose();
       this.bibDiagnostics = window.BibliographyDiagnostics ? new window.BibliographyDiagnostics(this) : null;
       if (this.status.source_only) {
-        this.reviewOpen = false;
-        for (const control of [this.reviewBtn, this.changesBtn, this.commentBtn, ...this.split.querySelectorAll('button')]) {
+        for (const control of this.split.querySelectorAll('button')) {
           control.disabled = true;
           control.title = 'Available after compilation links a source review baseline.';
         }
@@ -725,22 +675,65 @@
     layout() {
       const ratio = Math.min(0.75, Math.max(0.25, +store.get('split', 0.5)));
       const v = this.view;
-      if (v === 'source' && this.compileMenu?.matches(':popover-open')) this.compileMenu.hidePopover();
       this.left.hidden = v === 'pdf';
       this.split.hidden = v !== 'both';
       this.right.hidden = v === 'source';
       this.main.style.gridTemplateColumns = v === 'both' ? `minmax(0, ${ratio}fr) 22px minmax(0, ${1 - ratio}fr)` : 'minmax(0, 1fr)';
       for (const b of this.viewSwitch.children) { b.classList.toggle('on', b.dataset.view === v); b.setAttribute('aria-pressed', String(b.dataset.view === v)); }
       if (this.headerCount) this.headerCount.hidden = v === 'pdf';
-      for (const toolbar of this.toolbars || []) toolbar.refresh({ owner: this, view: v, publicContext: this.getToolCapabilities() });
-      this.refreshFileToolbars();
+      this.refreshToolbars();
       this.leftBody.classList.toggle('with-review', this.reviewOpen);
-      this.reviewBtn.classList.toggle('on', this.reviewOpen);
-      this.reviewBtn.setAttribute('aria-pressed', String(this.reviewOpen));
       this.cm?.refresh();
       if (this.cm) { if (this.writingActive()) this.runWriting(); else this.clearWriting(); }
-      this.fitFormat?.();
     }
+
+    /** Report whether the source has a review baseline.
+     * @pre Workspace status is loaded. @post State is unchanged.
+     * @returns {boolean} Whether review actions are enabled. @throws {void} None.
+     */
+    reviewAvailable() { return !!this.status && !this.status.source_only; }
+
+    /** Toggle review visibility and keep the source pane available when review opens.
+     * @pre The workspace is mounted. @post Visibility is persisted and layout refreshed.
+     * @returns {void} Nothing. @throws {Error} Layout failure.
+     */
+    toggleReviewPanel() {
+      this.reviewOpen = !this.reviewOpen;
+      store.set('review', this.reviewOpen);
+      if (this.reviewOpen && this.view === 'pdf') this.setView('both');
+      else this.layout();
+    }
+
+    /** Toggle source and PDF change marks.
+     * @pre Review is enabled. @post Mark visibility is persisted and both panes refresh.
+     * @returns {*} PDF mark update. @throws {Error} Mark rendering failure.
+     */
+    toggleChangeMarks() {
+      this.showChanges = !this.showChanges;
+      store.set('changes', this.showChanges);
+      this.refreshToolbars();
+      this.applyMarks();
+      return this.placeMarks();
+    }
+
+    /** Run a contributed workspace action through the application's action boundary.
+     * @param {Function} command Operation to run. @pre The app provides action().
+     * @post App progress and errors follow the existing action workflow.
+     * @returns {*} Action result. @throws {Error} Action setup failure.
+     */
+    runWorkspaceAction(command) { return this.o.action(command); }
+
+    /** Open reference checking for the current bibliography.
+     * @pre A bibliography is active. @post The app opens its reference checker.
+     * @returns {*} Action result. @throws {Error} Action setup failure.
+     */
+    checkReferences() { return this.runWorkspaceAction(() => window.openBibliography(this)); }
+
+    /** Return keyboard focus to the source editor.
+     * @pre The editor may be mounted. @post If present, the editor owns focus.
+     * @returns {void} Nothing. @throws {Error} Editor focus failure.
+     */
+    focusSource() { this.cm?.focus(); }
 
     setView(v) {
       if (!['source', 'both', 'pdf'].includes(v) || v === this.view) return;
@@ -763,12 +756,6 @@
     }
 
     renderTop() {
-      const nOpen = this.visibleNotes(false).length;
-      this.reviewBtn.textContent = `Comments · ${nOpen}`;
-      const nCite = this.citeProblems().length;
-      if (nCite) this.reviewBtn.append(h('span', { class: 'ws-review-warn', text: ` ⚠ ${nCite}` }));
-      this.reviewBtn.title = nCite ? `Show or hide comments and changes. ${nCite} citation problem(s): empty \\cite{} or keys not in ${this.bibName()}.` : 'Show or hide comments and changes';
-      this.renderVersionAction();
       this.filePick.replaceChildren(h('option', { value: '', text: 'Files…' }), ...this.status.files.map((f) => h('option', { value: f, text: f })));
       this.renderBuild();
       this.renderTabs();
@@ -786,25 +773,21 @@
         : `No changes against V${this.status.base_number} yet`;
     }
 
+    /** Render build status and refresh contributed controls.
+     * @pre Build state is available. @post Busy state, log summary and dependent actions are current.
+     * @returns {void} Nothing. @throws {Error} Toolbar or status rendering failure.
+     */
     renderBuild() {
-      if (!this.recompileBtn) return;
+      this.refreshToolbars();
+      this.renderVersionAction();
+      if (!this.buildInfo) return;
       const busy = !!this.buildTarget;
       const b = this.lastBuild || this.status.builds?.[this.status.builds.length - 1];
-      this.recompileBtn.disabled = busy;
-      this.recompileBtn.setAttribute('aria-busy', String(busy));
-      if (this.recompileLabel) this.recompileLabel.textContent = busy ? 'Recompiling…' : 'Recompile';
-      if (this.compileArrow) this.compileArrow.disabled = busy || !!this.status.source_only;
-      this.renderVersionAction();
       if (this.previewReturnBtn) this.previewReturnBtn.disabled = busy;
       if (this.noFigBtn) this.noFigBtn.disabled = busy || !!this.status.source_only;
-      if (this.activeCompileBtn) {
-        this.activeCompileBtn.disabled = busy || !!this.status.source_only || !this.file?.endsWith('.tex') || this.sourceMode?.value === 'entire';
-        this.activeCompileBtn.title = this.file ? `Build ${this.file} as a standalone document` : 'Open a .tex file first';
-      }
-      this.recompileBtn.classList.toggle('running', busy);
       this.renderPreviewStatus();
       if (busy) {
-        this.buildInfo.textContent = `Compiling ${this.buildTarget.file || 'paper'}…`;
+        this.buildInfo.textContent = `Compiling ${this.buildTarget.standaloneFile || this.buildTarget.file || 'paper'}…`;
         this.buildInfo.className = 'ws-build'; return;
       }
       if (!b) { this.buildInfo.textContent = ''; return; }
@@ -818,7 +801,7 @@
       const file = this.activeFilePreview.file;
       const state = this.buildTarget?.file === file ? 'Recompiling…'
         : this.previewFailed?.file === file ? 'Update failed · showing previous PDF'
-        : this.live ? 'Live preview' : 'Compile active file to refresh';
+        : this.live ? 'Live preview' : 'Compile file preview to refresh';
       this.previewInfo.textContent = `${file} · ${state}`;
     }
 
@@ -831,38 +814,31 @@
      */
     renderTabs() {
       if (!this.tabBar) return;
-      const ordered = this.tabs;
-      this.tabBar.replaceChildren(...ordered.map((f) => {
-        const entry = this.files.get(f);
-        const dirty = entry && entry.doc.getValue() !== entry.saved;
-        const pinned = this.isTabPinned(f);
-        const pin = h('button', { class: 'ws-tab-pin', 'aria-label': (pinned ? 'Unpin ' : 'Pin ') + f,
-          'aria-pressed': String(pinned), title: pinned ? 'Unpin tab' : 'Pin tab',
-          tool: { id: 'workspace.pin-tab', label: 'Pin or unpin tab', showText: true, execute: () => this.setTabPinned(f, !pinned)  }});
-        pin.innerHTML = ICONS.pin;
-        const close = h('button', { class: 'ws-tab-close', 'aria-label': 'Close ' + f, tool: { id: 'workspace.close-tab', label: 'Close source file', showText: true, execute: () => this.run(() => this.closeTab(f))  }});
-        close.innerHTML = ICONS.close;
-        return h('div', { class: 'ws-tab' + (f === this.file ? ' on' : '') + (pinned ? ' pinned' : ''), role: 'tab', 'aria-selected': String(f === this.file), title: f,
-          oncontextmenu: e => { e.preventDefault(); this.run(() => this.openTabMenu(f, e.clientX, e.clientY)); },
-          onkeydown: e => {
-            if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
-            e.preventDefault(); const box = e.currentTarget.getBoundingClientRect();
-            this.run(() => this.openTabMenu(f, box.left, box.bottom));
-          } },
-          h('button', { class: 'ws-tab-name', text: base(f) + (entry?.stale ? ' ⚠' : dirty ? ' •' : ''), title: entry?.stale ? 'Changed on disk while you have unsaved edits' : f,
-            tool: { id: 'workspace.open-tab', label: 'Open ' + f, showText: true, execute: () => this.o.action(() => this.openFile(f))  }}),
-          pinned ? pin : close);
-      }));
+      this.#fileTabs.render(this.tabBar, this.tabs.map(file => ({
+        key: file, file, selected: file === this.file, stale: this.files.get(file)?.stale,
+      })), {
+        activate: file => this.o.action(() => this.openFile(file)),
+        menu: (file, x, y) => this.openTabMenu(file, x, y),
+      });
       this.renderVersionAction();
       if (this.saveStatus) this.saveStatus.textContent = this.unsaved ? 'Unsaved source changes' : 'All changes saved';
-      for (const toolbar of this.toolbars || []) toolbar.refresh({ owner: this, view: this.view, publicContext: this.getToolCapabilities() });
+      this.refreshToolbars();
+    }
+
+    /** Refresh contribution state from the current workspace and file.
+     * @pre Workspace is initialized. @post Existing controls reflect current capabilities.
+     * @returns {void} Nothing. @throws {Error} Capability or tool refresh failure.
+     */
+    refreshToolbars() {
+      if (!this.toolbars) return;
+      const context = { owner: this, view: this.view, publicContext: this.getToolCapabilities() };
+      for (const toolbar of this.toolbars) toolbar.refresh(context);
       this.refreshFileToolbars();
-      this.fitFormat?.(); // tabs changed: refit the formatting toolbar
     }
 
     #pinnedTabs = new Set();
-    #tabMenu = null;
-    #tabMenuOutside = null;
+    #tabTargets = new Map();
+    #fileTabs = new window.WorkspaceFileTabs(this, command => this.run(command));
 
     /** Read open tabs without exposing mutable storage.
      * @param {void} none No arguments. @pre Workspace initialized.
@@ -870,6 +846,24 @@
      * @throws {void} None.
      */
     getOpenTabs() { return [...this.tabs]; }
+
+    /** Resolve the identity and supported operations of a source tab.
+     * @param {string} file Workspace-relative tab key.
+     * @pre Workspace is initialized. @post Selection, buffers and opening order are unchanged.
+     * @returns {object|null} Immutable target for this opening, or null for a closed tab.
+     * @throws {Error} File type resolution failure.
+     */
+    getTabTarget(file) {
+      if (this.destroyed || !this.tabs.includes(file)) return null;
+      if (!this.#tabTargets.has(file)) {
+        const provider = window.FileTypes?.registry.resolve(file);
+        this.#tabTargets.set(file, window.EditorTools.fileActionTarget({
+          key: file, file, sourceDocument: this.o.doc?.id ?? null, base: () => this.o.base,
+          scope: this.#sourceSession ? 'standalone' : 'linked',
+        }, provider, { close: true, pin: true }));
+      }
+      return this.#tabTargets.get(file);
+    }
 
     /** Check whether closing a source tab would discard edits.
      * @param {string} file Source path. @pre File is open.
@@ -887,12 +881,7 @@
      * @throws {Error} DOM removal failure.
      */
     closeTabMenu() {
-      const menu = this.#tabMenu; this.#tabMenu = null;
-      if (this.#tabMenuOutside) document.removeEventListener('pointerdown', this.#tabMenuOutside, true);
-      this.#tabMenuOutside = null;
-      if (!menu) return;
-      if (menu.matches(':popover-open')) menu.hidePopover();
-      menu.remove();
+      this.#fileTabs.dismiss();
     }
 
     /** Open registered tab actions in the top layer at a pointer or keyboard anchor.
@@ -903,36 +892,7 @@
      * @return {void} Nothing. @throws {Error} Invalid tab or DOM failure; event boundary reports it.
      */
     openTabMenu(file, x, y) {
-      if (!this.tabs.includes(file)) throw new Error('Cannot open menu for a closed tab: ' + file);
-      this.closeTabMenu();
-      // Own dismissal so a browser's context-menu/light-dismiss sequence cannot
-      // remove a menu item between its pointerdown and click events.
-      const menu = h('div', { class: 'ws-tab-menu', popover: 'manual', role: 'menu', 'aria-label': 'Tab actions for ' + file });
-      const tools = window.EditorTools.registry.mount('workspace.tabs', { owner: this, file, dismiss: () => this.closeTabMenu() }, 'Tab actions');
-      menu.append(tools.element);
-      menu.addEventListener('keydown', e => {
-        const items = [...menu.querySelectorAll('button:not(:disabled)')];
-        const index = items.indexOf(document.activeElement);
-        let next;
-        if (e.key === 'ArrowDown') next = (index + 1) % items.length;
-        else if (e.key === 'ArrowUp') next = (index - 1 + items.length) % items.length;
-        else if (e.key === 'Home') next = 0;
-        else if (e.key === 'End') next = items.length - 1;
-        else if (e.key === 'Escape') { e.preventDefault(); this.closeTabMenu(); return; }
-        else if (e.key === 'Tab') { this.closeTabMenu(); return; }
-        if (next !== undefined) { e.preventDefault(); items[next]?.focus(); }
-      });
-      menu.addEventListener('toggle', () => {
-        if (menu.matches(':popover-open')) return;
-        if (this.#tabMenu === menu) this.closeTabMenu(); else menu.remove();
-      });
-      this.root.append(menu); this.#tabMenu = menu; menu.showPopover();
-      this.#tabMenuOutside = e => { if (!menu.contains(e.target)) this.closeTabMenu(); };
-      document.addEventListener('pointerdown', this.#tabMenuOutside, true);
-      const box = menu.getBoundingClientRect();
-      menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - box.width - 8))}px`;
-      menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - box.height - 8))}px`;
-      menu.querySelector('button:not(:disabled)')?.focus();
+      this.#fileTabs.show(file, x, y);
     }
 
     /** Read a tab's close protection.
@@ -978,9 +938,10 @@
      * @throws {Error} Buffer, render or next-file loading failures propagate to the action boundary.
      */
     async closeTabs(files, { includePinned = false } = {}) {
+      const selected = new Map(files.map(file => [file, this.getTabTarget(file)]));
       if (this.saving) await this.saving;
-      const selected = new Set(files);
-      const closing = this.tabs.filter(f => selected.has(f) && (includePinned || !this.isTabPinned(f)));
+      const closing = this.tabs.filter(f => selected.get(f) && selected.get(f) === this.getTabTarget(f)
+        && (includePinned || !this.isTabPinned(f)));
       if (!closing.length) return false;
       const dirty = this.entire ? [] : closing.filter(f => !this.isTabSaved(f));
       if (dirty.length && !confirm(`Close without saving edits to:\n${dirty.join('\n')}?`)) return false;
@@ -988,6 +949,7 @@
       this.tabs = this.tabs.filter(f => !closing.includes(f));
       for (const f of closing) {
         this.#pinnedTabs.delete(f);
+        this.#tabTargets.delete(f);
         if (this.entire) continue;
         const entry = this.files.get(f);
         if (entry) this.paperTexts.set(f, Promise.resolve(entry.saved));
@@ -1080,7 +1042,6 @@
       if (this.writingActive()) this.runWriting(); else this.clearWriting();
       this.renderReview();
       this.updateWordCount();
-      this.fitFormat?.();
       this.renderBuild();
     }
 
@@ -1930,15 +1891,6 @@
       await this.placeMarks();
     }
 
-    // "Comment" in the source bar: adds a comment to the selection.
-    commentButton() {
-      const b = h('button', { type: 'button', class: 'ws-tool ws-comment-btn', title: `Comment on the selected text (${keyHint('Alt-M')})`,
-        'aria-label': 'Comment on the selected text', tool: { id: 'workspace.comment-selection', label: 'Comment on selected text', showText: true, execute: () => this.o.action(() => this.commentFromSource())  }});
-      b.innerHTML = ICONS.note;
-      b.append(h('span', { class: 'ws-comment-label', text: 'Comment' }));
-      return b;
-    }
-
     // ------------------------------------------------------------ citations
     /** Obtain a detached snapshot for bibliography diagnostic providers.
      * @param {void} none No arguments. @pre Workspace has been initialized.
@@ -1948,7 +1900,16 @@
      */
     getBibliographySnapshot() {
       const file = this.isBibliographySource() ? this.file : null;
-      return {scope: this.o.base || '', file, text: file ? this.files.get(file)?.doc.getValue() || '' : ''};
+      const doc = file && this.files.get(file)?.doc;
+      let cached = doc && bibliographyTextCache.get(doc);
+      if (doc) {
+        const generation = doc.changeGeneration();
+        if (!cached || cached.generation !== generation) {
+          cached = { generation, text: doc.getValue() };
+          bibliographyTextCache.set(doc, cached);
+        }
+      }
+      return {scope: this.o.base || '', file, text: cached?.text || ''};
     }
     /** Request local parsing or provider diagnostics through authenticated app transport.
      * @param {string} path Bibliography entries or OpenAlex diagnosis endpoint.
@@ -1982,24 +1943,40 @@
       if (!this.cm || this.destroyed) return;
       const current = this.getBibliographySnapshot();
       if (snapshot.file !== current.file || snapshot.text !== current.text) return;
-      this.clearBibliographyDiagnostics();
       bibliographyToolStates.set(this, { snapshot, warnings: [...warnings], state });
       this.refreshFileToolbars?.();
-      if (!snapshot.file) return;
-      const groups = new Map();
-      for (const warning of warnings) {
-        const from = this.cm.posFromIndex(cpToUnits(snapshot.text, warning.start));
-        const to = this.cm.posFromIndex(cpToUnits(snapshot.text, warning.end));
-        this.bibDecorations.push(this.cm.markText(from, to, {className: 'ws-bib-warning', attributes: {title: warning.message}}));
-        const row = h('div', {class: 'ws-bib-inline-warning'}, h('span', {text: warning.message}),
-          h('button', {type: 'button', text: 'Suppress', title: `Suppress ${warning.code} for ${warning.key} in this file`,
-            tool: { id: 'workspace.suppress-warning', label: 'Suppress ' + warning.code + ' for ' + warning.key, showText: true, execute: () => this.runToolbarCommand(() => this.runBibliographyOperation('suppress', warning)) }}));
-        if (/^https:\/\/openalex\.org\/W\d+$/.test(warning.url || '')) row.append(h('a', {href: warning.url,
-          target: '_blank', rel: 'noopener noreferrer', title: 'Review the matched OpenAlex work', text: 'OpenAlex'}));
-        if (!groups.has(from.line)) groups.set(from.line, h('div', {class: 'ws-bib-inline-warnings'}));
-        groups.get(from.line).append(row);
-      }
-      for (const [line, widget] of groups) this.bibDecorations.push(this.cm.addLineWidget(line, widget, {coverGutter: false, noHScroll: true}));
+      this.cm.operation(() => {
+        this.clearBibliographyDiagnostics();
+        if (!warnings.length) return;
+        // Resolve every warning boundary in one pass, including astral characters.
+        const offsets = [...new Set(warnings.flatMap(warning => [warning.start, warning.end]))].sort((a, b) => a - b);
+        const positions = new Map();
+        let unit = 0, point = 0;
+        for (const offset of offsets) {
+          while (point < offset && unit < snapshot.text.length) {
+            unit += snapshot.text.codePointAt(unit) > 0xffff ? 2 : 1;
+            point++;
+          }
+          positions.set(offset, this.cm.posFromIndex(unit));
+        }
+        const groups = new Map();
+        for (const warning of warnings) {
+          const from = positions.get(warning.start);
+          const to = positions.get(warning.end);
+          this.bibDecorations.push(this.cm.markText(from, to, {className: 'ws-bib-warning', attributes: {title: warning.message}}));
+          const row = h('div', {class: 'ws-bib-inline-warning'}, h('span', {text: warning.message}),
+            h('button', {type: 'button', text: 'Copy', title: 'Copy this warning',
+              tool: { id: 'workspace.copy-warning', label: 'Copy warning for ' + warning.key, showText: true,
+                execute: ({ control }) => this.copyText(warning.message, control, 'Copied warning.') }}),
+            h('button', {type: 'button', text: 'Suppress', title: `Suppress ${warning.code} for ${warning.key} in this file`,
+              tool: { id: 'workspace.suppress-warning', label: 'Suppress ' + warning.code + ' for ' + warning.key, showText: true, execute: () => this.runToolbarCommand(() => this.runBibliographyOperation('suppress', warning)) }}));
+          if (/^https:\/\/openalex\.org\/W\d+$/.test(warning.url || '')) row.append(h('a', {href: warning.url,
+            target: '_blank', rel: 'noopener noreferrer', title: 'Review the matched OpenAlex work', text: 'OpenAlex'}));
+          if (!groups.has(from.line)) groups.set(from.line, h('div', {class: 'ws-bib-inline-warnings'}));
+          groups.get(from.line).append(row);
+        }
+        for (const [line, widget] of groups) this.bibDecorations.push(this.cm.addLineWidget(line, widget, {coverGutter: false, noHScroll: true}));
+      });
     }
 
     /** Read immutable diagnostics state for bibliography Tools.
@@ -2017,8 +1994,8 @@
         problem: [entry.state.error, entry.state.storageError].filter(Boolean).join(' ') });
     }
     /** Execute a controller operation against the current file only.
-     * @param {string} operation recheck, automatic, restore or suppress.
-     * @param {*} value Optional boolean or warning identity.
+     * @param {string} operation recheck, automatic, restore, suppress or copy.
+     * @param {*} value Optional boolean, warning identity or invoking copy button.
      * @pre Current bibliography snapshot matches the published diagnostics.
      * @post Controller applies its own caching, persistence and stale-result guards.
      * @return {*} Controller result. @throws {Error} Stale file or unsupported operation.
@@ -2027,6 +2004,11 @@
       const entry = bibliographyToolStates.get(this), current = this.getBibliographySnapshot();
       if (!entry || !current.file || entry.snapshot.file !== current.file || entry.snapshot.text !== current.text)
         throw new Error('Bibliography diagnostics are updating. Retry after the current file is checked.');
+      if (operation === 'copy') {
+        if (!entry.warnings.length) return;
+        const text = entry.warnings.map(warning => warning.key + ': ' + warning.message).join('\n');
+        return this.copyText(text, value, 'Copied bibliography warnings.');
+      }
       const operations = { recheck: entry.state.onRecheck, automatic: entry.state.onAutomatic,
         restore: entry.state.onRestore, suppress: entry.state.onSuppress };
       if (typeof operations[operation] !== 'function') throw new Error('Unknown bibliography operation');
@@ -2148,19 +2130,6 @@
      */
     closeCitePop() { citationPopups.get(this)?.close(); }
 
-    /** Obtain an initialized control through the toolbar interface.
-     * @param {string} id Stable control identifier.
-     * @pre Workspace controls have been built.
-     * @post Workspace storage is unchanged; the existing DOM node is returned.
-     * @return {HTMLElement} Requested control, never a copy of internal state.
-     * @throws {Error} Unknown or uninitialized control.
-     */
-    getToolbarControl(id) {
-      const controls = { compileControls: this.compileControls, reviewBtn: this.reviewBtn, changesBtn: this.changesBtn,
-        formatControls: this.formatControls, commentBtn: this.commentBtn, referencesBtn: this.referencesBtn };
-      if (!controls[id]) throw new Error('Unknown or uninitialized workspace control: ' + id);
-      return controls[id];
-    }
     /** Supply narrow capabilities to standard contributed Tools.
      * @param {void} none No arguments. @pre Workspace exists; editing methods enforce readiness.
      * @post No mutable workspace/editor storage is exposed; operations resolve the active buffer.
@@ -2307,87 +2276,6 @@
       this.editSelection((text, from, to) => window.LatexTable.edit(text, from, to, options));
     }
 
-    /** Render registered source commands with responsive overflow.
-     * @param {void} none No arguments.
-     * @pre Source command registry is populated before mounting.
-     * @post Buttons, overflow menu and resize observer are mounted; commands use runToolbarCommand.
-     * @return {HTMLElement} Formatting toolbar wrapper.
-     * @throws {Error} Registry or DOM initialization failure; workspace mounting handles it.
-     */
-    formatBar() {
-      const button = (kind, label, hint, tool = null) => {
-        const b = h('button', { type: 'button', class: 'ws-fmt', title: hint ? `${label} (${hint})` : label, 'aria-label': label,
-          onpointerdown: (e) => e.preventDefault(), tool });
-        b.innerHTML = kind;
-        return b;
-      };
-      const tools = [], items = [];
-      let group = null;
-      const add = (icon, name, label, hint, id, grp) => {
-        if (group && grp !== group) items.push(h('span', { class: 'ws-fmt-sep', 'aria-hidden': 'true' }));
-        group = grp;
-        const el = button(icon, label, hint);
-        window.EditorTools.sourceCommands.bind(id, el, this);
-        tools.push({ icon, name, hint, id, el });
-        items.push(el);
-      };
-      for (const command of window.EditorTools.sourceCommands.list()) {
-        add(command.icon, command.name, command.label, command.key && keyHint(command.key),
-          command.id, command.group);
-      }
-      const bar = h('div', { class: 'ws-format', role: 'toolbar', 'aria-label': 'Format the selected text' }, items);
-      // Buttons that do not fit move into the "more" menu, with their names and shortcuts.
-      const menu = h('div', { class: 'ws-fmt-menu', role: 'menu', hidden: true });
-      const more = button(ICONS.more, 'More formatting', '', { id: 'workspace.more-formatting', label: 'More formatting', showText: true, execute: () => {
-        menu.hidden = !menu.hidden; more.setAttribute('aria-expanded', String(!menu.hidden));
-      } });
-      more.classList.add('ws-fmt-more'); more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false');
-      const closeMenu = () => { menu.hidden = true; more.setAttribute('aria-expanded', 'false'); };
-      this.onOutside = (e) => { if (!wrap.contains(e.target)) closeMenu(); };
-      document.addEventListener('pointerdown', this.onOutside);
-      menu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMenu(); this.cm?.focus(); } });
-      const box = h('div', { class: 'ws-format-box' }, bar, more, menu);
-      const wrap = h('div', { class: 'ws-format-wrap' }, box);
-      // The wrap takes the bar's leftover width; show as many buttons as fit in it.
-      const width = (el) => { const cs = getComputedStyle(el); return el.offsetWidth + parseFloat(cs.marginLeft) + parseFloat(cs.marginRight); };
-      let fitted = -1;
-      const fit = () => {
-        const available = wrap.parentElement?.parentElement?.clientWidth || wrap.clientWidth;
-        if (!wrap.isConnected || !available || available === fitted) return;
-        fitted = available;
-        for (const el of items) el.hidden = false;
-        more.hidden = false;
-        const gap = parseFloat(getComputedStyle(bar).columnGap) || 0;
-        const cs = getComputedStyle(box);
-        const avail = wrap.clientWidth - (box.offsetWidth - box.clientWidth) - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-        const sizes = items.map((el) => width(el) + gap);
-        const total = sizes.reduce((x, y) => x + y, 0) - gap;
-        const hidden = [];
-        if (total <= avail) more.hidden = true;
-        else {
-          let used = total + width(more);
-          for (let i = items.length - 1; i >= 0 && used > avail; i--) {
-            items[i].hidden = true; used -= sizes[i];
-            const t = tools.find((x) => x.el === items[i]);
-            if (t) hidden.unshift(t);
-          }
-          for (let i = items.length - 1; i >= 0 && (items[i].hidden || items[i].classList.contains('ws-fmt-sep')); i--) items[i].hidden = true;
-        }
-        if (more.hidden) closeMenu();
-        menu.replaceChildren(...hidden.map((t) => {
-          const b = h('button', { type: 'button', role: 'menuitem', class: 'ws-fmt-item', onpointerdown: (e) => e.preventDefault() });
-          window.EditorTools.sourceCommands.bind(t.id, b, this, closeMenu);
-          b.innerHTML = t.icon;
-          b.append(h('span', { text: t.name }), h('kbd', { text: t.hint || '' }));
-          return b;
-        }));
-      };
-      this.fitFormat = fit;
-      this.formatObs = new ResizeObserver(() => fit());
-      this.formatObs.observe(wrap);
-      return wrap;
-    }
-
     /** Apply a validated pure edit to the active source selection.
      * @param {Function} fn Pure (text, from, to) function returning replacement and selection offsets.
      * @pre An editable editor is active; the function returns a valid source edit.
@@ -2510,20 +2398,30 @@
       // Replay belongs to the completed target, never the currently selected source tab.
       if (again) setTimeout(() => {
         if (this.destroyed) return;
+        if (target.standaloneFile) return this.#compileSource(true, target.standaloneFile);
         return target.file ? this.compileActiveFile({ file: target.file, live: true })
           : this.compile({ live: true, paper: true });
       }, 0);
       else if (this.live && this.unsaved) this.scheduleLive();
     }
 
-    async compileActiveFile({ live = false, file = this.file } = {}) {
+    /** Compile a linked source file into an isolated PDF preview.
+     * @param {object} options Exact source path and optional live build flag.
+     * @pre The workspace is linked and the path is relative to its source root.
+     * @post Saves precede compilation; a failed build retains the previous PDF.
+     * @returns {Promise<void>} Build completion. @throws {Error} Build controller failure.
+     */
+    async compileActiveFile({ live = false, file } = {}) {
       if (this.compiling) { if (live) buildsFor(this).queue(); return this.compiling; }
-      if (!file || (!live && this.sourceMode?.value === 'entire')) return;
+      if (file === undefined && (live || !this.entire)) file = this.file;
+      if (!file || this.#sourceSession) return;
       clearTimeout(this.liveTimer);
       const target = { file };
       return buildsFor(this).run(target, async () => {
         try {
           await this.saveAll();
+          if (this.destroyed) return;
+          if (this.unsaved) throw new Error('Save all source changes before compiling.');
           const r = await this.api('/compile-active', { method: 'POST', body: JSON.stringify({ path: file }) });
           if (this.destroyed) return;
           this.lastBuild = { ...r, file, label: `Active file: ${file}` };
@@ -2545,24 +2443,37 @@
       });
     }
 
+    /** Build the exact open LaTeX tab as a linked preview or standalone document.
+     * @param {object} target The target returned for this opening by getTabTarget().
+     * @pre Workspace is initialized. @post Selection and pin state are preserved.
+     * Stale targets, unsupported files and requests during a build are ignored.
+     * @returns {Promise<void>} Build completion. @throws {Error} Build controller failure.
+     */
+    async compileTab(target) {
+      if (!target?.capabilities.compile || this.getTabTarget(target.key) !== target || this.compiling) return;
+      return this.#sourceSession ? this.#compileSource(false, target.file) : this.compileActiveFile({ file: target.file });
+    }
+
     /** Build source-only documents using the existing editor and PDF pane.
      * @param {boolean} live Whether a background rebuild requested compilation.
+     * @param {string|null} standaloneFile Explicit tab path, or null for the normal paper build.
      * @pre Source transport is configured and buffers are editable.
      * @post Saves precede compilation; errors retain buffers and the last PDF.
-     * Successful Git linkage enters normal review; other builds reuse this split workspace.
+     * Explicit tab builds keep the workspace open. Regular builds can enter linked review.
      * @return {Promise<void>} Completion. @throws {Error} Failures reach the existing build boundary.
      */
-    async #compileSource(live) {
+    async #compileSource(live, standaloneFile = null) {
       if (this.compiling) { buildsFor(this).queue(); return this.compiling; }
       clearTimeout(this.liveTimer);
-      const target = { file: null };
+      const target = { file: null, standaloneFile };
       // Publication can switch source saves to review routes; freeze edits until that transition completes.
       const previousInert = this.root.inert; this.root.inert = true;
       return buildsFor(this).run(target, async () => {
         try {
           await this.saveAll();
+          if (this.destroyed) return;
           if (this.unsaved) throw new Error('Save all source changes before compiling.');
-          const result = await this.#sourceSession.compile(this.status.main);
+          const result = await this.#sourceSession.compile(standaloneFile ?? this.status.main, { link: !standaloneFile });
           if (this.destroyed) return;
           this.lastBuild = result; this.renderLog(result, !live);
           if (!result.ok) { this.say('Build failed. Source and the previous PDF remain available.', true); return; }
@@ -2571,12 +2482,14 @@
             const file = this.file?.startsWith(prefix) ? this.file.slice(prefix.length) : result.file;
             await this.o.onLinked({ ...result, file, view: this.view }); return;
           }
-          this.status = await this.api('');
-          if (this.destroyed) return;
-          this.renderTop();
+          if (!standaloneFile) {
+            this.status = await this.api('');
+            if (this.destroyed) return;
+            this.renderTop();
+          }
           await this.loadPdf();
-          await this.loadCitations();
-          this.say('PDF compiled and linked to this source.');
+          if (!standaloneFile) await this.loadCitations();
+          this.say(standaloneFile ? `Compiled ${result.main || standaloneFile}.` : 'PDF compiled and linked to this source.');
         } catch (error) {
           if (this.destroyed) return;
           this.lastBuild = { ok: false, errors: [error.message], log: error.message };
@@ -2828,7 +2741,8 @@
       return this.srcTexts.get(file);
     }
 
-    // Draw comments and changes on the PDF by finding their text on the page SyncTeX names.
+    // Draw source review marks over matching PDF text, using SyncTeX to prioritize pages.
+    // BibTeX fields have no direct PDF position and stay in the source review.
     async placeMarks() {
       if (this.#sourceSession || !this.pdf?.pages?.length || this.pdfMode !== 'draft') return;
       const run = ++this.marksRun, pdf = this.pdf;
@@ -2838,7 +2752,7 @@
         ...this.visibleNotes().filter((n) => n.anchor !== 'lost').map((n) => ({ id: 'note-' + n.id, file: n.file, line: n.line, text: n.current ?? n.quote, before: n.before, src: [n.start, n.end],
           color: n.style?.color || 'yellow', type: n.style?.type || 'highlight', intent: n.style?.intent,
           note: n.comments.map((c) => `${c.author}: ${c.text}`).join('\n—\n') })),
-      ];
+      ].filter((item) => !/\.bib$/i.test(item.file));
       // Comments before changes: the eraser takes the first mark under the pointer.
       const items = [...changeItems.filter((x) => x.id.startsWith('note-')), ...changeItems.filter((x) => x.id.startsWith('change-'))];
       const pages = await this.pageData();

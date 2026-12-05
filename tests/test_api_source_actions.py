@@ -1,7 +1,9 @@
 """Real HTTP toolbar transactions using shared production JavaScript algorithms."""
 import json
+import re
 from pathlib import Path
 import shutil
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -143,11 +145,146 @@ class SourceActionTests(unittest.TestCase):
         self.paper(linked=True)
         d = self.base + '/' + self.doc['id'] + '/draft'
         current = self.call('GET', d + '/file?path=main.tex')
-        result = self.call('POST', '/api/projects/' + self.key + '/source-file/actions',
-                           {'path': 'main.tex', 'source_document': self.doc['id'], 'sha': current['sha'],
+        endpoint = '/api/projects/' + self.key + '/source-file/actions'
+        target = {'path': 'main.tex', 'source_document': self.doc['id']}
+        result = self.call('POST', endpoint,
+                           {**target, 'sha': current['sha'],
                             'actions': [{'action': 'source.bold', 'selection': {'quote': 'Unique words.'}}]})
         self.assertIn('\\textbf{Unique words.}', result['text'])
-        self.assertTrue(self.call('GET', d)['changes'])
+        updated = result['text'].replace('Unique words.', 'Updated wording.')
+        saved = self.call('POST', endpoint, {**target, 'sha': result['sha'],
+                          'actions': [{'action': 'text.save', 'options': {'text': updated}}]})
+        self.assertEqual(self.call('GET', d + '/file?path=main.tex')['sha'], saved['sha'])
+        tracked = next(change for change in self.call('GET', d)['changes'] if 'Updated wording.' in change['new'])
+        self.assertEqual(tracked['history'][-1]['by'], 'editor')
+
+    def test_one_manifest_entry_installs_a_feature_in_browser_worker_and_tests(self):
+        """Load a fixture after the toolbar in the served shell, test VM and HTTP worker.
+
+        @pre Node and an isolated project. @post Fixture source stays unchanged on dry-run or failure.
+        @return None. @throws AssertionError: Discovery, dispatch, Unicode or revision regression.
+        """
+        root = Path(__file__).resolve().parents[1]
+        installation = Path(self.temp.name).resolve() / 'installation'
+        worker = installation / 'research_workbench/infrastructure/processes/source_tools.mjs'
+        worker.parent.mkdir(parents=True)
+        shutil.copyfile(root / worker.relative_to(installation), worker)
+        loader = worker.with_name('installed_modules.mjs')
+        shutil.copyfile(root / loader.relative_to(installation), loader)
+        helper = installation / 'tests/support/tool-runtime.mjs'
+        helper.parent.mkdir(parents=True)
+        shutil.copyfile(root / helper.relative_to(installation), helper)
+        static = installation / 'static'
+        shutil.copytree(root / 'static', static)
+        manifest = static / 'modules.json'
+        entries = json.loads(manifest.read_text())
+        feature = 'features/fixture.js'
+        entries.insert(1, {'path': feature, 'runtimes': ['browser', 'worker', 'test']})
+        manifest.write_text(json.dumps(entries))
+        (static / feature).write_text(r'''
+window.EditorTools.registry.contribute('notes.tools', {
+  id: 'notes.fixture.enclose', label: 'Enclose fixture selection', showText: true,
+  content: {fileTypes:['text'], notes:true, options:['marker'], requiredOptions:['marker']},
+  execute({session, options}) {
+    if (typeof options.marker !== 'string' || options.marker.length !== 1) throw new Error('Use one marker character.');
+    session.replaceSelection(options.marker + session.getSelection() + options.marker);
+  },
+});
+''')
+        with patch('research_workbench.transport.http.server.HERE', installation):
+            status, shell = self.request('GET', '/')
+            self.assertEqual(status, 200)
+            self.assertEqual(self.request('GET', '/static/index.html'), (status, shell))
+            scripts = re.findall(r'<script src="([^"?]+)', shell.decode())
+            browser_paths = [entry['path'] if entry['path'].startswith('/') else '/static/' + entry['path']
+                             for entry in entries if 'browser' in entry['runtimes']]
+            self.assertEqual(scripts, ['/static/appearance.js', *browser_paths])
+            prefix = scripts[scripts.index('/static/toolbar.js'):scripts.index('/static/' + feature) + 1]
+            browser_sources = []
+            for path in prefix:
+                status, source = self.request('GET', path)
+                self.assertEqual(status, 200)
+                browser_sources.append(source.decode())
+        exercise = r'''
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import {pathToFileURL} from 'node:url';
+const window = {};
+const context = vm.createContext({window});
+if (process.argv[1] === 'browser') {
+  for (const source of JSON.parse(readFileSync(0, 'utf8'))) vm.runInContext(source, context);
+} else {
+  const {withToolRuntime} = await import(pathToFileURL(process.argv[1]));
+  vm.runInContext(withToolRuntime(''), context);
+}
+let text = '😀 Alpha';
+const from = text.indexOf('Alpha'), to = text.length;
+window.EditorTools.registry.execute('notes.tools', 'notes.fixture.enclose', {fileType:'text',options:{marker:'~'},session:{
+  getSelection:()=>text.slice(from,to),
+  replaceSelection:insert=>{text=text.slice(0,from)+insert+text.slice(to);},
+}});
+process.stdout.write(text);
+'''
+        expected = '😀 ~Alpha~'
+        for runtime in ('browser', str(helper)):
+            result = subprocess.check_output(['node', '--input-type=module', '-e', exercise, runtime],
+                                             input=json.dumps(browser_sources), text=True)
+            self.assertEqual(result, expected)
+        original_run = subprocess.run
+
+        def installed_run(argv, **kwargs):
+            """Redirect the trusted worker launch to the fixture installation."""
+            if str(argv[-1]).endswith('source_tools.mjs'):
+                argv = [*argv[:-1], str(worker)]
+            return original_run(argv, **kwargs)
+
+        original = '😀 Alpha'
+        path = self.folder / 'fixture.txt'
+        path.write_text(original)
+        base = '/api/projects/' + self.key + '/note-file'
+        action = {'action': 'notes.fixture.enclose', 'selection': {'start': 2, 'end': 7}, 'options': {'marker': '~'}}
+        with patch('research_workbench.infrastructure.processes.toolbar.subprocess.run', side_effect=installed_run):
+            catalog = self.call('GET', '/api/note-tools')
+            descriptor = next(item for item in catalog['actions'] if item['id'] == action['action'])
+            self.assertEqual(descriptor['options_schema']['required'], ['marker'])
+            self.assertTrue(descriptor['requires_selection'])
+            snapshot = self.call('GET', base + '?path=fixture.txt')
+            request = {'path': 'fixture.txt', 'sha': snapshot['sha'], 'actions': [action]}
+            draft = self.call('POST', base + '/actions', {**request, 'dry_run': True})
+            self.assertEqual(draft['text'], expected)
+            self.assertEqual(path.read_text(), original)
+            for options in ({}, {'marker': '~', 'unknown': True}, {'marker': 'invalid'}):
+                self.call('POST', base + '/actions', {**request, 'actions': [{**action, 'options': options}]}, 400)
+                self.assertEqual(path.read_text(), original)
+            saved = self.call('POST', base + '/actions', request)
+            self.call('POST', base + '/actions', request, 409)
+            self.assertEqual(path.read_text(), expected)
+            def external_save(data):
+                """Simulate an on-disk update before the transformed text is published."""
+                result = run_toolbar(data)
+                path.write_text('External edit')
+                return result
+            with patch('research_workbench.application.note_files.run_toolbar', side_effect=external_save):
+                self.call('POST', base + '/actions', {**request, 'sha': saved['sha']}, 409)
+            self.assertEqual(path.read_text(), 'External edit')
+        with patch('research_workbench.application.source_actions.shutil.which', return_value=None):
+            catalog = self.call('GET', '/api/note-tools')
+            self.assertNotIn(action['action'], {item['id'] for item in catalog['actions']})
+            current = self.call('GET', base + '?path=fixture.txt')
+            legacy = self.call('POST', base + '/actions', {**request, 'sha': current['sha'],
+                'actions': [{'action': 'notes.bold', 'selection': {'quote': 'External'}}]})
+            self.assertEqual(legacy['text'], '**External** edit')
+
+        # A manifest entry cannot follow a symlink into the active project.
+        external = self.folder / 'external.js'
+        external.write_text("throw new Error('External script executed')")
+        (static / feature).unlink()
+        (static / feature).symlink_to(external)
+        with patch('research_workbench.transport.http.server.HERE', installation):
+            self.assertEqual(self.request('GET', '/static/' + feature)[0], 404)
+        rejected = subprocess.check_output(['node', str(worker)], input='{"kind":"catalog"}',
+                                           cwd=self.folder, text=True)
+        self.assertEqual(json.loads(rejected)['error'], 'Script outside installation')
 
 
 if __name__ == '__main__':
