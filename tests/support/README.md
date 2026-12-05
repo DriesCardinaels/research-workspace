@@ -1,8 +1,7 @@
 # Shared JavaScript test support
 
 `tool-runtime.mjs` exports `withToolRuntime(source)`. It reads production
-`static/toolbar.js` plus the same concrete `static/features/*/tools.js` contributions
-as index.html, installs them in the test VM only when absent, and aligns
+scripts declared for the test runtime in [modules.json](../../static/modules.json), installs them in the test VM only when absent, and aligns
 `window`/global Tool bindings with the current classic-script browser startup.
 It does not provide a DOM: each test supplies the minimal browser fixture required
 by its public behavior.

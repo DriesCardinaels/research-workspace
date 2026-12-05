@@ -2,10 +2,10 @@
 <link rel="stylesheet" href="../static/style.css"><link rel="stylesheet" href="../static/theme.css"><link rel="stylesheet" href="../static/workspace.css"><link rel="stylesheet" href="../static/toolbar.css"><link rel="stylesheet" href="../static/vendor/codemirror/codemirror.min.css"><link rel="stylesheet" href="../static/editors/line-numbers.css"><link rel="stylesheet" href="../static/features/markdown/preview.css"><link rel="stylesheet" href="../static/features/notes/editor.css">
 <style>body{background:var(--panel);color:var(--ink);font:14px system-ui}#host{height:700px;display:flex;flex-direction:column;border:1px solid var(--line)}#results{white-space:pre-wrap}</style>
 <pre id="results">Running</pre><div id="header"></div><div id="host"></div>
-<script src="../static/toolbar.js"></script><script src="../static/file-types.js"></script>
+<script src="../static/toolbar.js"></script><script src="../static/features/tabs/tools.js"></script><script src="../static/file-types.js"></script>
 <script>
 FileTypes.registry.register({id:'markdown',label:'MD',extensions:['.md','.markdown'],kind:'text',capabilities:{text:true},toolbarAreas:['text.actions','markdown.tools'],open:()=>{}});
-FileTypes.registry.register({id:'text',label:'TXT',extensions:['.txt'],kind:'text',capabilities:{text:true},toolbarAreas:['text.actions','notes.tools'],open:()=>{}});
+FileTypes.registry.register({id:'text',label:'TXT',extensions:['.txt'],kind:'text',capabilities:{text:true,projectPdfPairing:true},toolbarAreas:['text.actions','notes.tools'],open:()=>{}});
 FileTypes.registry.register({id:'png',label:'PNG',extensions:['.png'],kind:'image',capabilities:{image:true},toolbarAreas:[],open:()=>{}});
 </script>
 <script src="../static/vendor/codemirror/codemirror.min.js"></script><script src="../static/editors/source/save-queue.js"></script><script src="../static/text-editor.js"></script><script src="../static/vendor/marked/marked.min.js"></script><script src="../static/vendor/dompurify/purify.min.js"></script><script src="../static/features/markdown/preview.js"></script><script src="../static/features/markdown/tools.js"></script><script src="../static/panes.js"></script><script src="../static/features/notes/annotations.js"></script><script src="../static/features/notes/sources.js"></script><script src="../static/features/notes/pdf-preview.js"></script><script src="../static/features/notes/editor.js"></script><script src="../static/features/notes/tools.js"></script>
@@ -43,7 +43,7 @@ FileTypes.registry.register({id:'png',label:'PNG',extensions:['.png'],kind:'imag
   const preview=()=>host.root.querySelector('.markdown-preview'),button=id=>document.querySelector('[data-tool-id="'+id+'"]');
   assert(host.root.querySelector('.text-content').dataset.view==='split','Markdown opens in Both');
   assert(document.getElementById('header').contains(button('text.view.split'))&&!host.root.contains(button('text.view.split')),'Layout controls mount in the shared document header');
-  assert(host.root.querySelector('.text-source-pane').contains(button('markdown.bold'))&&host.root.querySelector('.text-source-pane').contains(host.root.querySelector('[role=tablist]')),'Tabs and formatting belong to source pane');
+  assert(host.root.querySelector('.text-source-pane').contains(button('markdown.bold')),'Formatting belongs to the source pane');
   assert(host.root.querySelector('.text-preview-pane').contains(preview())&&host.root.querySelector('.ws-preview-header').textContent==='README preview','README occupies the right preview pane');
   assert(host.root.style.height===''&&(getComputedStyle(host.root).height==='100%'||Math.abs(host.root.getBoundingClientRect().height-document.getElementById('host').clientHeight)<1),'Editor fills its viewer height');
   const divider=host.root.querySelector('[role=separator]');divider.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
@@ -75,6 +75,7 @@ FileTypes.registry.register({id:'png',label:'PNG',extensions:['.png'],kind:'imag
   assert(host.unsaved&&writes.length===0,'Preview never writes unsaved buffer');
   button('text.undo').click();assert(cm.getValue()===source,'Native undo restores original source');button('text.redo').click();
   button('text.view.preview').click();assert(host.root.querySelector('.text-source-pane').hidden&&button('markdown.bold').disabled,'Preview mode hides editor and disables editing tools');
+  assert(!host.root.querySelector('.ws-tab-close').closest('[hidden]'),'Preview mode keeps file close controls visible');
   assert(button('text.view.preview').getAttribute('aria-pressed')==='true','View state is accessible');
   let retained=cm.getValue();await host.openFile('notes.txt');assert(!preview(),'Other file types have no README preview');
   const inlineQuote=button('notes.quotation'), blockQuote=button('notes.quote');

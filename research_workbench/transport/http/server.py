@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 import mimetypes
 import os
+import re
 import subprocess
 import sys
 import traceback
@@ -16,6 +17,31 @@ from research_workbench.transport.http.routes import builtin_routes
 MAX_BODY = 280 * 1024 * 1024
 mimetypes.add_type('text/javascript', '.mjs')
 mimetypes.add_type('application/wasm', '.wasm')
+
+
+def browser_index(root):
+    """Render the installation's ordered classic scripts into the browser shell.
+
+    @param root: Trusted installation static directory supplied by the HTTP host.
+    @pre The shell and module manifest are installed together.
+    @post Only declared browser scripts are included, in manifest order.
+    @returns str: Complete HTML with parser-ordered script tags.
+    @throws ValueError,OSError: Invalid script path, unreadable manifest or missing shell.
+    @throws KeyError,TypeError: Malformed installation entry.
+    """
+    tags = []
+    for entry in json.loads((root / 'modules.json').read_text(encoding='utf-8')):
+        if 'browser' in entry['runtimes']:
+            path = entry['path']
+            if path == '/api/file-types.js':
+                tags.append('<script src="/api/file-types.js"></script>')
+                continue
+            if not re.fullmatch(r'(?:[\w-]+/)*[\w.-]+\.js', path, re.ASCII):
+                raise ValueError('Invalid installed script path')
+            tags.append(f'<script src="/static/{path}"></script>')
+    shell = (root / 'index.html').read_text(encoding='utf-8')
+    return shell.replace('<script src="/static/load-browser-modules.js"></script>', '\n'.join(tags))
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = 'ResearchWorkbench/1.0'
@@ -32,12 +58,13 @@ class Handler(BaseHTTPRequestHandler):
         if os.environ.get('RESEARCH_WORKBENCH_DEBUG'):
             super().log_message(*args)
 
-    def send(self, code, body, ctype='application/json; charset=utf-8'):
+    def send(self, code, body, ctype='application/json; charset=utf-8', *, same_origin_frame=False):
         """Serialize and send one complete local HTTP response.
 
         @param code: HTTP status code.
         @param body: JSON-compatible response value, string or exact bytes.
         @param ctype: Explicit response content type.
+        @param same_origin_frame: Allow the app to embed a trusted static document.
         @pre Inputs satisfy the operation description; dependencies are initialized.
         @post Headers and body are written with defensive response headers.
         @return None
@@ -52,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('X-Frame-Options', 'SAMEORIGIN' if same_origin_frame else 'DENY')
         self.end_headers()
         self.wfile.write(body)
 
@@ -162,7 +189,11 @@ class Handler(BaseHTTPRequestHandler):
             file = (root / rel).resolve()
             if not file.is_relative_to(root) or not file.is_file():
                 raise FileNotFoundError('File not found.')
-            return self.send(200, file.read_bytes(), mimetypes.guess_type(file)[0] or 'application/octet-stream')
+            return self.send(
+                200, browser_index(root) if file == root / 'index.html' else file.read_bytes(),
+                mimetypes.guess_type(file)[0] or 'application/octet-stream',
+                same_origin_frame=rel == 'features/diagrams/renderer.html',
+            )
         raise FileNotFoundError('Route not found.')
     def do_POST(self):
         """Dispatch the HTTP POST request through the shared error interface.

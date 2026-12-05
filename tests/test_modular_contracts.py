@@ -1,5 +1,6 @@
 """Extension contracts proven through production registries and transports."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -66,6 +67,8 @@ class ModularContractTests(unittest.TestCase):
         (self.folder / 'one.notes').write_text('original')
         route = '/api/projects/' + self.key + '/text-file'
         with patch('research_workbench.application.projects.file_handlers', registry), \
+                patch('research_workbench.application.source_actions.file_handlers', registry), \
+                patch('research_workbench.application.source_actions.shutil.which', return_value=None), \
                 patch('research_workbench.transport.http.routes.handlers', registry):
             code, raw = self.request('GET', '/api/file-types')
             self.assertEqual(code, 200)
@@ -75,8 +78,73 @@ class ModularContractTests(unittest.TestCase):
             snapshot = json.loads(raw)
             code, raw = self.request('PUT', route, {'path': 'one.notes', 'text': 'changed', 'sha': snapshot['sha']})
             self.assertEqual(code, 200, raw)
-        self.assertEqual((self.folder / 'one.notes').read_text(), 'changed')
+            current_sha = json.loads(raw)['sha']
+            code, raw = self.request('GET', '/api/source-tools')
+            self.assertEqual(code, 200, raw)
+            snapshot_types = {action['id']: action['extensions'] for action in json.loads(raw)['actions']}
+            self.assertIn('.notes', snapshot_types['text.save'])
+            code, raw = self.request('POST', route.replace('/text-file', '/source-file/actions'), {
+                'path': 'one.notes', 'sha': current_sha,
+                'actions': [{'action': 'text.save', 'options': {'text': 'saved by a snapshot'}}],
+            })
+            self.assertEqual(code, 200, raw)
+        self.assertEqual((self.folder / 'one.notes').read_text(), 'saved by a snapshot')
         self.assertEqual(self.project.documents(), [])
+
+    def test_snapshot_actions_match_editable_filetype_catalog_without_node(self):
+        """Discover and run the same snapshot actions for editable sources, including both Mermaid suffixes.
+
+        @pre Isolated project with an installed file-type catalog.
+        @post Each diagram survives save, stale revision rejection, undo and redo. Image bytes stay intact.
+        @return None. @throws AssertionError: Eligibility or transaction mismatch.
+        """
+        base = '/api/projects/' + self.key
+        endpoint = base + '/source-file/actions'
+        with patch('research_workbench.application.source_actions.shutil.which', return_value=None):
+            code, raw = self.request('GET', '/api/file-types')
+            self.assertEqual(code, 200, raw)
+            editable = {extension for filetype in json.loads(raw)['types'] if filetype['capabilities'].get('text')
+                        for extension in filetype['extensions']}
+            code, raw = self.request('GET', '/api/source-tools')
+            self.assertEqual(code, 200, raw)
+            catalog = json.loads(raw)
+            self.assertFalse(catalog['available'])
+            self.assertEqual({action['id'] for action in catalog['actions']}, {'text.save', 'text.undo', 'text.redo'})
+            for action in catalog['actions']:
+                self.assertEqual(set(action['extensions']), editable)
+                self.assertFalse(action['requires_runtime'])
+            self.assertTrue({'.mmd', '.mermaid'} <= editable)
+            self.assertNotIn('.png', editable)
+
+            original, edited = 'flowchart LR\r\n  A --> B\r\n', 'flowchart LR\r\n  A --> C\r\n'
+            for name in ('workflow.mmd', 'workflow.MERMAID'):
+                with self.subTest(name=name):
+                    path = self.folder / name
+                    path.write_bytes(original.encode())
+                    code, raw = self.request('GET', base + '/text-file?path=' + name)
+                    self.assertEqual(code, 200, raw)
+                    request = {'path': name, 'sha': json.loads(raw)['sha'],
+                               'actions': [{'action': 'text.save', 'options': {'text': edited}}]}
+                    code, raw = self.request('POST', endpoint, request)
+                    self.assertEqual(code, 200, raw)
+                    saved = json.loads(raw)
+                    self.assertEqual(self.request('POST', endpoint, request)[0], 409)
+                    self.assertEqual(path.read_bytes(), edited.encode())
+                    code, raw = self.request('POST', endpoint, {'path': name, 'sha': saved['sha'], 'actions': [saved['undo']]})
+                    self.assertEqual(code, 200, raw)
+                    self.assertEqual(path.read_bytes(), original.encode())
+                    code, raw = self.request('POST', endpoint, {'path': name, 'sha': json.loads(raw)['sha'], 'actions': [saved['redo']]})
+                    self.assertEqual(code, 200, raw)
+                    self.assertEqual(path.read_bytes(), edited.encode())
+
+            image = self.folder / 'diagram.png'
+            original_bytes = b'\x89PNG\r\n\x1a\n\0fixture'
+            image.write_bytes(original_bytes)
+            for action in catalog['actions']:
+                code, raw = self.request('POST', endpoint, {'path': image.name, 'sha': hashlib.sha256(original_bytes).hexdigest(),
+                                         'actions': [{'action': action['id'], 'options': {'text': 'replacement'}}]})
+                self.assertEqual(code, 400, raw)
+            self.assertEqual(image.read_bytes(), original_bytes)
 
     def test_catalog_rejects_duplicate_and_contradictory_permissions(self):
         """@param None: Synthetic catalog. @pre No user storage.
