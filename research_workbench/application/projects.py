@@ -68,6 +68,47 @@ class Project:
             self.__index = {'version': 2, 'documents': [], 'folders': []}
             self.persist()
 
+        # Older versioned projects stored exports beside the immutable originals.
+        pending = copy.deepcopy(self.__index)
+        reserved = {d.get('export_file', d['file']).casefold() for d in pending['documents']
+                    if d.get('export_file') or not d.get('version_storage')}
+        migrated = False
+        for doc in pending['documents']:
+            if doc.get('version_storage') and not doc.get('export_file'):
+                doc['export_file'] = self._export_name(doc, reserved)
+                reserved.add(doc['export_file'].casefold())
+                migrated = True
+        if migrated:
+            self.commit(pending)
+        # Commit the destination first so a failed copy resumes at the same path.
+        for doc in pending['documents']:
+            if doc.get('exported') and doc.get('version_storage'):
+                destination = self.path(doc, 'annotated')
+                if not destination.exists():
+                    previous = self.path(doc, 'original').with_name('annotated.pdf')
+                    if not previous.is_symlink() and previous.is_file():
+                        atomic(destination, previous.read_bytes())
+
+    def _export_name(self, doc, reserved):
+        """Choose a readable export filename unique to this PDF revision.
+        @pre doc contains a validated PDF filename and revision ID. reserved holds casefolded names.
+        @post Existing files and names claimed by other revisions are skipped.
+        @returns A PDF basename. @throws OSError for inaccessible project storage.
+        """
+        name = self.import_name(doc['file'])
+        if self.annotated.is_symlink():
+            raise ValueError('Managed folders cannot be symbolic links.')
+        taken = reserved | {p.name.casefold() for p in self.annotated.iterdir()}
+        if name.casefold() not in taken and len(name.encode()) <= 200:
+            return name
+        stem = Path(name).stem.encode()[:155].decode(errors='ignore')
+        candidate = f"{stem} (v{doc['number']}).pdf"
+        serial = 1
+        while candidate.casefold() in taken:
+            candidate = f"{stem} (v{doc['number']}-{serial}).pdf"
+            serial += 1
+        return candidate
+
     def file_path(self, rel, root=None):
         """Resolve an authorized existing project file.
 
@@ -526,6 +567,7 @@ class Project:
                 original = self.path(version, 'original')
                 annotated = self.path(version, 'annotated')
                 annotations = self.path(version, 'annotations')
+                version.setdefault('export_file', version['file'])
                 version.update(version_storage=True, folder_id=None)
                 version.pop('project_file', None)
                 version.pop('project_file_sha', None)
@@ -849,6 +891,11 @@ class Project:
         """
         if kind == 'annotations':
             p = self.meta / (doc['id'] + '.json')
+        elif kind == 'annotated' and doc.get('export_file'):
+            name = doc['export_file']
+            if name != self.import_name(name) or self.annotated.is_symlink():
+                raise ValueError('Invalid annotated PDF path.')
+            p = self.annotated / name
         elif doc.get('version_storage'):
             if not re.fullmatch('[a-f0-9]{32}', doc['id']):
                 raise ValueError('Invalid document ID.')
@@ -899,6 +946,8 @@ class Project:
              'number': previous['number'] + 1 if previous else 1, 'active': True,
              'folder_id': previous['folder_id'] if previous else folder_id,
              'version_storage': True}
+        reserved = {version.get('export_file', version['file']).casefold() for version in self.__index['documents']}
+        d['export_file'] = self._export_name(d, reserved)
         if source_main is not None:
             source = self.file_path(source_main)
             if source.suffix.lower() != '.tex':
@@ -1020,8 +1069,13 @@ class Project:
         d = self.__document(d['id'])
         self.require_active(d)
         valid_pdf(data)
-        atomic(self.path(d, 'annotated'), data)
-        d['exported'] = True
-        d['export_stale'] = False
-        d['updated'] = time.time()
-        self.persist()
+        next_index = copy.deepcopy(self.__index)
+        saved = next(doc for doc in next_index['documents'] if doc['id'] == d['id'])
+        destination = self.path(saved, 'annotated')
+        if saved.get('version_storage') and not saved['exported'] and destination.exists():
+            reserved = {doc.get('export_file', doc['file']).casefold() for doc in next_index['documents']}
+            saved['export_file'] = self._export_name(saved, reserved)
+            destination = self.path(saved, 'annotated')
+        atomic(destination, data)
+        saved.update(exported=True, export_stale=False, updated=time.time())
+        self.commit(next_index)
