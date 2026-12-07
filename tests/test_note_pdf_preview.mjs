@@ -22,7 +22,7 @@ context.window.PdfAnnotator=class {
  constructor(options){this.options=options;this.root=element('div');this.loadAnnotationSnapshot({version:1,strokes:[],highlights:[{id:'review',text:'Existing review',page:1,rects:[],comments:[{text:'Review comment'}],color:'yellow'}]});this.pages=[{base:viewport,page:{getTextContent:async()=>content}}];viewers.push(this);}
  loadAnnotationSnapshot(snapshot){this.savedAnn=snapshot;this.ann={...snapshot};}
  async open(){this.doc={};}
- setQuoteOverlays(marks){this.quoteOverlays=marks;}
+ setQuoteOverlays(marks){this.overlayPaints=(this.overlayPaints||0)+1;this.quoteOverlays=marks;}
  async flush(){return !this.failSave;}
  scrollToRect(page,y){this.location={page,y};}
  goToPage(page){this.location={page};}
@@ -84,7 +84,11 @@ assert.equal(writable.options.readOnly,false,'the paired PDF uses the editable r
 assert.equal(writable.options.headers['X-PDF-Token'],'fixture');
 assert.equal(writable.ann.highlights.length,1,'linked quotes never enter the saved review snapshot');
 writable.ann.highlights.push({id:'new-review',comments:[]});
+const paintsBeforeTyping=writable.overlayPaints;
 editable.update(note+'\n');
+editable.update(note+'\nTyping unrelated prose');
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(writable.overlayPaints,paintsBeforeTyping,'unrelated note edits do not repaint PDF quote overlays');
 await editable.show({href});
 assert.equal(writable.ann.highlights[1].id,'new-review','repainting notes preserves new PDF marks');
 writable.dirty=true; writable.failSave=true;

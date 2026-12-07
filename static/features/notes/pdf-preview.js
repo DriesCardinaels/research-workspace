@@ -52,8 +52,13 @@
     const element = document.createElement('section'), status = document.createElement('p'), pdfSlot = document.createElement('div');
     element.className = 'note-pdf-preview'; status.className = 'note-pdf-status'; status.setAttribute('role','status');
     pdfSlot.className = 'note-pdf-viewer'; element.append(status,pdfSlot);
-    let viewer = null, base = null, closed = false, generation = 0, text = '', loading = Promise.resolve(), painting = Promise.resolve(), lastPaint = '', request;
+    let viewer = null, base = null, closed = false, generation = 0, text = '', loading = Promise.resolve(), painting = Promise.resolve(), lastPaint = '', lastSignature = null, paintQueued = false, request;
     const canvas = document.createElement('canvas'), measurement = canvas.getContext('2d'), pageCache = new Map(), quoteLines = new WeakMap();
+    function refsSignature(snapshot, name) {
+      if (!base) return null;
+      const refs = window.NoteSources.references(snapshot).filter(ref => ref.base === base);
+      return JSON.stringify([name || '', refs.map(ref => [ref.line, ref.start, ref.from, ref.page, ref.color, ref.kind, ref.quote, ref.match])]);
+    }
     /** Route an overlay's color edit back to the exact source line in the note.
      * @pre Live overlay and unchanged note snapshot. @post One undoable note edit.
      * @throws {Error} Stale marks must be reopened after the note changes.
@@ -70,6 +75,7 @@
           const newLine = window.NoteSources.recolorLine(oldLine,color);
           context.session.replaceTextRange(line.start,line.start + oldLine.length,newLine,oldLine);
           text = lastPaint = line.snapshot = context.session.getText();
+          lastSignature = null;
           await queuePaint();
         }};
     }
@@ -82,9 +88,12 @@
      * @throws {Error} Extraction failure reaches show or the status boundary.
      */
     async function paint() {
-      const active = viewer, revision = generation, snapshot = text, session = context.session;
+      paintQueued = false;
+      const active = viewer, revision = generation, snapshot = text, session = context.session, name = request?.name || '';
       if (!active?.doc || closed) return;
       const refs = window.NoteSources.references(snapshot).filter(ref=>ref.base === base);
+      const signature = JSON.stringify([name, refs.map(ref => [ref.line, ref.start, ref.from, ref.page, ref.color, ref.kind, ref.quote, ref.match])]);
+      if (signature === lastSignature) return;
       const overlays = [], missing = [], seen = new Set(), groups = new Map(), marked = new Set();
       for (const ref of refs) {
         const group = ref.line + ':' + window.NoteSources.normalize(ref.quote);
@@ -110,6 +119,7 @@
       }
       if (closed || active !== viewer || revision !== generation || snapshot !== text || session !== context.session) return;
       active.setQuoteOverlays(overlays);
+      lastSignature = signature;
       const contextOnly = [...groups.values()].filter(refs=>refs.every(ref=>ref.kind==='context')).length;
       const counts = marked.size + ' of ' + groups.size + ' quote' + (groups.size===1?'':'s') + ' marked'
         + (contextOnly ? ' · ' + contextOnly + ' context-only (not verbatim)' : '')
@@ -121,7 +131,9 @@
      * @throws {void} Background failures are shown without discarding note edits.
      */
     function queuePaint() {
-      painting = painting.catch(()=>{}).then(()=>loading).then(paint).catch(error=>{ if (!closed) status.title = status.textContent = error.message; });
+      if (paintQueued) return painting;
+      paintQueued = true;
+      painting = painting.catch(()=>{}).then(()=>loading).then(paint).catch(error=>{ paintQueued = false; if (!closed) status.title = status.textContent = error.message; });
       return painting;
     }
     /** Finish pending annotation saves before the pane or document is replaced.
@@ -140,13 +152,19 @@
       rebind(nextContext) {
         context = nextContext; viewer?.closePop?.();
         if (request) request = {...request,reference:undefined};
-        text = lastPaint = context.session.getText(); queuePaint();
+        text = lastPaint = context.session.getText(); lastSignature = null; queuePaint();
       },
       /** Reflect note edits/recoloring without replacing its buffer.
        * @pre Source string. @post Only changed snapshots trigger overlay work.
        * @throws {void} Paint errors are handled by the pane.
        */
-      update(value) { text = value; if (value !== lastPaint) { lastPaint = value; queuePaint(); } },
+      update(value) {
+        text = value;
+        if (value === lastPaint) return;
+        lastPaint = value;
+        if (viewer?.doc && lastSignature !== null && refsSignature(value, request?.name) === lastSignature) return;
+        queuePaint();
+      },
       /** Open a source page and scroll to its first matched quote rectangle.
        * @pre Valid source href. @post Pane is measured before PDF navigation.
        * @throws {Error} PDF loading failure; notes remain intact.
@@ -160,7 +178,7 @@
           if (closed || request !== target) return;
           const previous = viewer, previousLoading = loading, revision = ++generation;
           const pdfBase = source.base;
-          base = pdfBase; viewer = null; pageCache.clear();
+          base = pdfBase; viewer = null; lastSignature = null; pageCache.clear();
           element.prepend(status); pdfSlot.replaceChildren(); status.title = status.textContent = 'Loading source PDF…';
           Promise.resolve(previousLoading).catch(()=>{}).then(()=>previous?.destroy()).catch(()=>{});
           loading = (async () => {

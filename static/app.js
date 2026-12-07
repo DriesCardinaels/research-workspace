@@ -687,7 +687,7 @@ async function openTextTreeFile(item,entry,owner,createSession=options=>new Text
   if(textView&&independentEditorKind===kind){await textView.openFile(file,owner||null);document.getElementById('documentTitle').textContent=textView.file||item.name;rememberFile();renderProjects();return;}
   let sourceRequest=0;
   const candidate=createSession({api,base:'/api/projects/'+project.id,message,capabilities:() => ({
-    listProjectSources:async() => (await projectFileCatalog(item)).files,
+    listProjectSources:async() => (await projectFileCatalog(item, {fresh:false})).files,
     pdfReviewOptions:async pdfBase => {
       const base='/api/projects/'+item.id+'/documents';
       if (!pdfBase.startsWith(base+'/')) return null;
@@ -722,8 +722,8 @@ async function openTextTreeFile(item,entry,owner,createSession=options=>new Text
  * @pre Project identity is captured by its text host. @post No files are opened or imported.
  * @throws {Error} Tree read failure. Related: Workspace files and note source tools.
  */
-async function projectFileCatalog(item){
-  const base='/api/projects/'+item.id, tree=await readProjectTree(item), files=[];
+async function projectFileCatalog(item, {fresh = true} = {}){
+  const base='/api/projects/'+item.id, tree=!fresh && projectTrees.get(item.id) ? projectTrees.get(item.id) : await readProjectTree(item), files=[];
   /** Collect file leaves with an exact address and a human-readable tree label.
    * @pre Server tree entries. @post Folders contribute only their descendants.
    * @throws {void} None. Related: note project links and PDF revision resolution.

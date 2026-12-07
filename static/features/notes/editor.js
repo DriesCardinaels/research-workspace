@@ -112,26 +112,34 @@
     }
     // Mask metadata and code before parsing emphasis, keeping original UTF-16 offsets.
     let visible = text;
-    const literalCode = [...text.matchAll(/(`+)([^`]*?)\1/g)];
-    for (const match of text.matchAll(/<!--note-comment:([^>]*?)-->(.*?)<!--\/note-comment-->/g)) {
-      if (literalCode.some(code => match.index >= code.index && match.index < code.index + code[0].length)) continue;
-      let comment; try { comment = decodeURIComponent(match[1]); } catch { continue; }
-      const from = match.index, content = from + match[0].indexOf('-->') + 3, to = content + match[2].length;
-      markers.push([from, content], [to, from + match[0].length]);
-      ranges.push({from:content,to,className:'note-comment',title:comment});
-      visible = visible.slice(0, from) + '\uE000'.repeat(content - from) + visible.slice(content, to) + '\uE000'.repeat(from + match[0].length - to) + visible.slice(from + match[0].length);
+    const hasBacktick = text.includes('`');
+    if (text.includes('<!--note-comment:')) {
+      const literalCode = hasBacktick ? [...text.matchAll(/(`+)([^`]*?)\1/g)] : [];
+      for (const match of text.matchAll(/<!--note-comment:([^>]*?)-->(.*?)<!--\/note-comment-->/g)) {
+        if (literalCode.some(code => match.index >= code.index && match.index < code.index + code[0].length)) continue;
+        let comment; try { comment = decodeURIComponent(match[1]); } catch { continue; }
+        const from = match.index, content = from + match[0].indexOf('-->') + 3, to = content + match[2].length;
+        markers.push([from, content], [to, from + match[0].length]);
+        ranges.push({from:content,to,className:'note-comment',title:comment});
+        visible = visible.slice(0, from) + '\uE000'.repeat(content - from) + visible.slice(content, to) + '\uE000'.repeat(from + match[0].length - to) + visible.slice(from + match[0].length);
+      }
     }
-    for (const match of visible.matchAll(/(`+)([^`]*?)\1/g)) {
-      const start = match.index, end = start + match[0].length;
-      ranges.push({from:start,to:end,contentFrom:start + match[1].length,contentTo:end - match[1].length,className:'note-code'});
-      markers.push([start,start + match[1].length],[end - match[1].length,end]);
-      visible = visible.slice(0,start) + '\uE000'.repeat(end-start) + visible.slice(end);
+    if (hasBacktick) {
+      for (const match of visible.matchAll(/(`+)([^`]*?)\1/g)) {
+        const start = match.index, end = start + match[0].length;
+        ranges.push({from:start,to:end,contentFrom:start + match[1].length,contentTo:end - match[1].length,className:'note-code'});
+        markers.push([start,start + match[1].length],[end - match[1].length,end]);
+        visible = visible.slice(0,start) + '\uE000'.repeat(end-start) + visible.slice(end);
+      }
     }
-    describeTokens(window.marked.Lexer.lexInline(visible,inlineParser.defaults),0,ranges,markers);
-    for (const source of window.NoteSources?.references(text) || []) {
+    if (/[*_~=\[]/.test(visible)) {
+      describeTokens(window.marked.Lexer.lexInline(visible,inlineParser.defaults),0,ranges,markers);
+    }
+    const sources = window.NoteSources?.references(text) || [];
+    for (const source of sources) {
       if (source.to > source.from) ranges.push({from:source.from,to:source.to,className:'note-source-quote',underlineColor:source.color});
     }
-    return { className, ranges, markers };
+    return { className, ranges, markers, sources };
   }
   class NoteView {
     highlightColor = '#f9e2af';
@@ -139,7 +147,7 @@
     #context;
     #mounted = false;
     #paste; #pasteQueue = Promise.resolve(); #pasteMarks = new Set();
-    #editor; #marks = []; #images = new Map(); #lines = []; #inlineRanges = new Map(); #rendering = false; #mode; #render; #renderLine; #enter; #oldKeys; #dialogs = new Set();
+    #editor; #marks = []; #images = new Map(); #lines = []; #lineState = new Map(); #indentWidths = new Map(); #inlineRanges = new Map(); #rendering = false; #mode; #render; #renderLine; #enter; #oldKeys; #dialogs = new Set();
     /** Attach a reversible presentation to the host-owned editor.
      * @pre Editor displays the selected TextSession. @post Text/history remain intact.
      * @throws {Error} Native editor failure. Related: TextEditorViews registry.
@@ -184,7 +192,14 @@
      * @pre Attached note. @post No selection or text changes.
      * @throws {void} None; returns undefined without a linked quote.
      */
-    sourceAtCursor() { return window.NoteSources.references(this.#editor.getDoc().getValue()).find(ref=>ref.line===this.#editor.getDoc().getCursor().line); }
+    sourceAtCursor() {
+      const doc = this.#editor.getDoc(), line = doc.getCursor().line;
+      const handle = doc.getLineHandle?.(line), cached = handle && this.#lineState.get(handle);
+      if (cached) return cached.sources[0] ? { ...cached.sources[0], line } : undefined;
+      const text = doc.getLine(line) || '';
+      if (!text.includes('/api/projects/') && !text.includes('<!--note-comment:')) return undefined;
+      return window.NoteSources.references(doc.getValue()).find(ref=>ref.line===line);
+    }
     /** Capture where the file picker will insert links.
      * @pre Attached note. @post Returns a command tied to this buffer and selection.
      * @throws {Error} The command rejects a changed or inactive note. Related: notes.fileSource.
@@ -256,15 +271,21 @@
       if (this.#mode !== 'note' || !(element.classList.contains('note-list') || textClass.split(/\s+/).includes('note-list'))) return;
       const prefix = line.text.match(/^\s*(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/)?.[0];
       if (!prefix) return;
-      const measure = document.createElement('span'); measure.className = 'note-list-measure'; measure.setAttribute('aria-hidden','true');
       const tabSize = this.#editor.getOption('tabSize') || 4; let column = 0;
-      measure.textContent = [...prefix].map(character => {
+      const expanded = [...prefix].map(character => {
         const width = character === '\t' ? tabSize - column % tabSize : 1;
         column += width; return character === '\t' ? ' '.repeat(width) : character;
       }).join('');
-      this.#editor.getWrapperElement().append(measure);
-      let width;
-      try { width = measure.getBoundingClientRect().width; } finally { measure.remove(); }
+      const cacheKey = expanded + '\0' + (this.#editor.defaultCharWidth?.() || '');
+      let width = this.#indentWidths.get(cacheKey);
+      if (width === undefined) {
+        const measure = document.createElement('span'); measure.className = 'note-list-measure'; measure.setAttribute('aria-hidden','true');
+        measure.textContent = expanded;
+        this.#editor.getWrapperElement().append(measure);
+        try { width = measure.getBoundingClientRect().width; } finally { measure.remove(); }
+        if (this.#indentWidths.size > 256) this.#indentWidths.clear();
+        this.#indentWidths.set(cacheKey, width);
+      }
       // A first-line negative indent leaves the marker at 4px; all text starts after it.
       element.style.paddingLeft = (4 + width) + 'px';
       element.style.textIndent = -width + 'px';
@@ -339,17 +360,17 @@
      * @throws {Error} DOM/editor failures reach the host. Cleanup runs before mode/file changes.
      */
     #decorateImage(line, range) {
-      if (!this.#context.imageURL || /^[a-z][a-z\d+.-]*:|^\/\//i.test(range.image)) return;
+      if (!this.#context.imageURL || /^[a-z][a-z\d+.-]*:|^\/\//i.test(range.image)) return null;
       const candidate = this.#context.linkedNote && /^\/images\/[^/]+$/.test(range.image)
         ? window.MarkdownPreview?.relativePath('note.txt',range.image.slice(1)) : null;
       const projectImage = candidate && /^images\/[^/]+$/.test(candidate) ? candidate : null;
       const path = projectImage || window.MarkdownPreview?.relativePath(this.#context.file,range.image);
-      if (!path) return;
+      if (!path) return null;
       const key = JSON.stringify([line,range.from,range.to,range.image,range.label,range.title]);
       const retained = this.#images.get(key);
       if (retained) {
         retained.mark = this.#editor.markText({line,ch:range.from},{line,ch:range.to},{replacedWith:retained.widget,atomic:true});
-        this.#marks.push(retained.mark); return;
+        return retained.mark;
       }
       const widget = document.createElement('span'), image = document.createElement('img'), fallback = document.createElement('span');
       widget.className = 'note-image-widget';
@@ -359,7 +380,6 @@
       fallback.textContent = 'Image unavailable: ' + (range.label ? range.label + ' (' + range.image + ')' : range.image);
       widget.append(image,fallback);
       const mark = this.#editor.markText({line,ch:range.from},{line,ch:range.to},{replacedWith:widget,atomic:true});
-      this.#marks.push(mark);
       const record = {widget,mark};
       /** Remeasure after image success or failure without repainting or changing source.
        * @param {Event} event Native image event. @pre Owned listener is active.
@@ -375,6 +395,11 @@
       record.cleanup = () => { image.removeEventListener('load',settled); image.removeEventListener('error',settled); };
       this.#images.set(key,record);
       image.src = projectImage ? this.#context.projectImageURL(path) : this.#context.imageURL(path);
+      return mark;
+    }
+    #clearLine(entry) {
+      for (const mark of entry.marks) mark.clear();
+      if (entry.className) this.#editor.removeLineClass(entry.classHandle, 'text', entry.className);
     }
     /** Remove only owned decorations.
      * @param {boolean} retainImages Reuse unchanged nodes during a formatted repaint.
@@ -383,6 +408,8 @@
      */
     #clear(retainImages = false) {
       if (!retainImages) { for (const record of this.#images.values()) record.cleanup(); this.#images.clear(); }
+      for (const entry of this.#lineState.values()) this.#clearLine(entry);
+      this.#lineState.clear();
       for (const mark of this.#marks) mark.clear(); this.#marks = [];
       for (const [handle, name] of this.#lines) this.#editor.removeLineClass(handle, 'text', name);
       this.#lines = [];
@@ -398,30 +425,66 @@
       if (this.#rendering) return;
       this.#rendering = true;
       try { this.#editor.operation(() => {
-        this.#clear(this.#mode === 'note'); if (this.#mode !== 'note') return;
-        const cm = this.#editor; let fence = null;
+        if (this.#mode !== 'note') { this.#clear(false); return; }
+        const cm = this.#editor, doc = cm.getDoc(), seen = new Set();
+        const canTrackHandles = typeof doc.getLineHandle === 'function';
+        if (!canTrackHandles) this.#clear(true);
+        else this.#inlineRanges.clear();
+        let fence = null;
         for (let line = 0; line < cm.lineCount(); line++) {
-          const text = cm.getLine(line), boundary = text.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-          if (boundary && !fence) { fence = boundary[1]; continue; }
-          if (fence) { if (boundary && boundary[1][0] === fence[0] && boundary[1].length >= fence.length && !boundary[2].trim()) fence = null; continue; }
+          const text = cm.getLine(line), handle = canTrackHandles ? doc.getLineHandle(line) : null;
+          const boundary = text.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+          let fenced = false;
+          if (boundary && !fence) { fence = boundary[1]; fenced = true; }
+          else if (fence) { fenced = true; if (boundary && boundary[1][0] === fence[0] && boundary[1].length >= fence.length && !boundary[2].trim()) fence = null; }
+          if (handle) seen.add(handle);
+          const previous = handle ? this.#lineState.get(handle) : null;
+          if (previous && previous.text === text && previous.fenced === fenced) {
+            if (previous.inlineRanges) this.#inlineRanges.set(line, previous.inlineRanges);
+            continue;
+          }
+          if (previous) this.#clearLine(previous);
+          if (fenced) {
+            if (handle) this.#lineState.set(handle, { text, fenced: true, classHandle: null, className: '', marks: [], inlineRanges: null, sources: [] });
+            continue;
+          }
           const description = describeLine(text);
-          if (description.className) this.#lines.push([cm.addLineClass(line, 'text', description.className), description.className]);
+          const lineMarks = [];
+          let classHandle = null;
+          if (description.className) {
+            classHandle = cm.addLineClass(line, 'text', description.className);
+            if (!handle) this.#lines.push([classHandle, description.className]);
+          }
           const inline = description.ranges.filter(range => range.contentFrom !== undefined);
-          if (inline.length) this.#inlineRanges.set(line,inline.sort((a,b) => (a.to - a.from) - (b.to - b.from)));
-          const sources = window.NoteSources.references(text);
+          const inlineRanges = inline.length ? inline.sort((a,b) => (a.to - a.from) - (b.to - b.from)) : null;
+          if (inlineRanges) this.#inlineRanges.set(line, inlineRanges);
+          const sources = description.sources;
           for (const range of description.ranges) {
-            if (range.className === 'note-image') { this.#decorateImage(line,range); continue; }
+            if (range.className === 'note-image') {
+              const mark = this.#decorateImage(line, range);
+              if (mark) lineMarks.push(mark);
+              continue;
+            }
             let css;
             if (range.underlineColor) css = 'text-decoration-color:' + range.underlineColor;
             if (range.className === 'note-highlight') {
               css = '--note-highlight-color:' + (range.color || window.NoteAnnotations.palette[0].color);
             }
-            this.#marks.push(cm.markText({line,ch:range.from}, {line,ch:range.to}, {
+            lineMarks.push(cm.markText({line,ch:range.from}, {line,ch:range.to}, {
               replacedWith:range.href ? window.NoteSources.anchor(range.href,range.label,this.#context,sources.find(ref=>ref.href===range.href)) : undefined,
               className:range.className, title:range.title, css,
             }));
           }
-          for (const [from, to] of description.markers) this.#marks.push(cm.markText({line,ch:from}, {line,ch:to}, {className:'note-marker', collapsed:true, atomic:true, inclusiveLeft:false, inclusiveRight:false}));
+          for (const [from, to] of description.markers) {
+            lineMarks.push(cm.markText({line,ch:from}, {line,ch:to}, {className:'note-marker', collapsed:true, atomic:true, inclusiveLeft:false, inclusiveRight:false}));
+          }
+          if (handle) this.#lineState.set(handle, { text, fenced: false, classHandle, className: description.className, marks: lineMarks, inlineRanges, sources });
+          else this.#marks.push(...lineMarks);
+        }
+        if (canTrackHandles) {
+          for (const [handle, entry] of this.#lineState) {
+            if (!seen.has(handle)) { this.#clearLine(entry); this.#lineState.delete(handle); }
+          }
         }
       }); } finally {
         for (const [key,record] of this.#images) {

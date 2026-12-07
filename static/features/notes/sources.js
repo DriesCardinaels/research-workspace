@@ -98,12 +98,13 @@
    * @throws {void} Malformed comments remain literal. Related: underline and PDF overlays.
    */
   function references(text) {
+    if (!text || (!text.includes('/api/projects/') && !text.includes('<!--note-comment:'))) return [];
     const result = []; let offset = 0, fence = null, lineNumber = 0;
     for (const line of text.split(/\n/)) {
       const boundary = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
       if (boundary && !fence) fence = boundary[1];
       else if (fence) { if (boundary && boundary[1][0] === fence[0] && boundary[1].length >= fence.length && !boundary[2].trim()) fence = null; }
-      else {
+      else if (line.includes('/api/projects/') || line.includes('<!--note-comment:')) {
         const code = [...line.matchAll(/(`+)([^`]*?)\1/g)], comments = [...line.matchAll(/<!--note-comment:([^>]*?)-->(.*?)<!--\/note-comment-->/g)];
         const visible = [];
         for (const link of line.matchAll(/\[([^\]\r\n]+)\]\(([^\s)]+)\)/g)) {

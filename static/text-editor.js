@@ -179,8 +179,8 @@
       this.root.append(this.#headerTools, this.#tabs, this.#content, this.#status);
       this.#editor = CodeMirror(editor, { value: '', lineNumbers: true, lineWrapping: true, mode: null, spellcheck: false, readOnly: true });
       this.#spelling = window.Spelling?.attach(this.#editor, {file:() => this.file});
-      this.#editor.on('change', () => this.#refresh());
-      this.#editor.on('cursorActivity', () => this.#refresh());
+      this.#editor.on('change', () => this.#refresh(true));
+      this.#editor.on('cursorActivity', () => this.#refresh(false));
     }
     /** Measure the generic editor after navigation attaches its root.
      * @param {object} options Optional headerSlot for shared document-level layout controls.
@@ -417,9 +417,9 @@
     /** Supply narrow capabilities to Tools. @param {string} pdfLayout Optional layout for a PDF open. @pre Active file.
      * @post No mutation. @return {object} Current session and recovery interface. @throws {void} None.
      */
-    #context(pdfLayout) {
+    #context(pdfLayout, unsaved = this.unsaved) {
       const capabilities = this.#capabilities();
-      return { ...capabilities, workspaceControlsPdf: this.canPreviewProjectPdf && !!capabilities.listProjectSources, session: this.#active?.session, file: this.file, sourceDocument: this.sourceDocument, writingView: this.#writingView, message: (text, error = false) => this.#message(text, error), unsaved: this.unsaved, saveAll: () => this.saveAll(), fileType: this.#active?.provider.id, keyTarget: this.root, view: 'source', previewMode: this.#content.dataset.view, setPreviewMode: mode => this.setPreviewMode(mode), openSidePreview:(id,factory,target) => this.openSidePreview(id,factory,target,pdfLayout), run: command => this.#run(command) };
+      return { ...capabilities, workspaceControlsPdf: this.canPreviewProjectPdf && !!capabilities.listProjectSources, session: this.#active?.session, file: this.file, sourceDocument: this.sourceDocument, writingView: this.#writingView, message: (text, error = false) => this.#message(text, error), unsaved, saveAll: () => this.saveAll(), fileType: this.#active?.provider.id, keyTarget: this.root, view: 'source', previewMode: this.#content.dataset.view, setPreviewMode: mode => this.setPreviewMode(mode), openSidePreview:(id,factory,target) => this.openSidePreview(id,factory,target,pdfLayout), run: command => this.#run(command) };
     }
     /** Report whether the current buffer can host a project PDF beside it.
      * @pre Text workspace exists. @post No editor changes.
@@ -547,7 +547,7 @@
      * @param {void} none. @pre Editor exists. @post Dirty indicators and Tool states reflect buffers.
      * @return {void} Nothing. @throws {Error} Tool refresh failure.
      */
-    #refresh() {
+    #refresh(textChanged = true) {
       if (this.#destroyed) return;
       const mode = this.#content.dataset.view;
       this.#sourcePane.hidden = !!this.#preview && mode === 'preview';
@@ -556,10 +556,12 @@
       this.#headerTools.hidden = !this.#preview;
       this.root.classList.toggle('text-has-preview', !!this.#preview);
       for (const button of this.#viewSwitch.children) { button.textContent = this.#preview?.viewLabels?.[button.dataset.view] || {edit:'Source',split:'Both',preview:'Preview'}[button.dataset.view]; button.setAttribute('aria-label',button.textContent); button.classList.toggle('on', button.dataset.view === mode); button.setAttribute('aria-pressed', String(button.dataset.view === mode)); }
-      if (this.#preview && this.#content.dataset.view !== 'edit') this.#preview.update(this.#active.session.getText());
-      for (const mount of this.#mounts) mount.refresh(this.#context());
+      if (textChanged && this.#preview && this.#content.dataset.view !== 'edit') this.#preview.update(this.#active.session.getText());
+      const unsaved = this.unsaved;
+      const context = this.#context(undefined, unsaved);
+      for (const mount of this.#mounts) mount.refresh(context);
       this.#refreshTabs();
-      this.#status.textContent = this.unsaved ? 'Unsaved changes · Ctrl/Cmd+S to save' : this.#active ? 'All changes saved' : 'Open a file from the sidebar';
+      this.#status.textContent = unsaved ? 'Unsaved changes · Ctrl/Cmd+S to save' : this.#active ? 'All changes saved' : 'Open a file from the sidebar';
     }
     /** Publish current tab metadata to the shared strip and menu.
      * @pre Host exists. @post Tabs reflect saved state and selection. @throws {Error} DOM failure.

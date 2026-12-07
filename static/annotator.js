@@ -722,8 +722,12 @@
      * @returns {void} @throws {Error} Rendering failure.
      */
     setQuoteOverlays(marks) {
+      const affected = new Set();
+      for (const mark of this.quoteOverlays || []) for (const rect of mark.rects || []) affected.add(rect.p);
+      for (const mark of marks || []) for (const rect of mark.rects || []) affected.add(rect.p);
       this.quoteOverlays = marks;
-      for (const page of this.pages) if (page.hl) this.drawAnnotations(page);
+      if (!affected.size) return;
+      for (const page of this.pages) if (page.hl && affected.has(page.num)) this.drawAnnotations(page);
     }
 
     // Marks supplied by the owner (read-only views), e.g. draft changes.

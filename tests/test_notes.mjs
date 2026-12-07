@@ -195,6 +195,10 @@ events.get('change')();
 assert.equal([...marks].find(mark=>mark.style.className==='note-highlight').style.css,'--note-highlight-color:#89b4fa','saved highlight colors drive the theme-aware style');
 doc.setSelection({line:0,ch:11},{line:0,ch:18});view.selectHighlight();
 assert.equal(doc.getSelection(),'=={#89b4fa}Selected==','recolor expands a visible selection around hidden metadata');
+doc.setValue('**Unchanged**\r\nDraft line');events.get('change')();
+const unchangedMark=[...marks].find(mark=>mark.style.className==='note-bold');
+doc.replaceRange(' edited',{line:1,ch:10},{line:1,ch:10});events.get('change')();
+assert(marks.has(unchangedMark),'editing one line preserves decorations on unchanged lines');
 for (const [source,expected] of [['1. First','1. First\r\n2. '],['- [x] Done','- [x] Done\r\n- [ ] '],['> Quote','> Quote\r\n> '],['- ','']]) {
  doc.setValue(source);doc.setCursor(0,source.length);options.extraKeys.Enter(editor);
  assert.equal(doc.getValue(),expected);
