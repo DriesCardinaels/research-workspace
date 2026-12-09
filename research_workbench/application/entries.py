@@ -1,8 +1,10 @@
 """Confined filesystem operations for the project explorer (Python standard library)."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 
 
@@ -80,35 +82,129 @@ class ProjectEntries:
             raise ValueError('Could not show this entry in Finder.')
         return {'revealed': True, 'path': str(target)}
 
-    def change(self, path, operation, destination=None, source_document=None, document=None):
-        """Move/rename an entry or retain a deleted entry in private recovery storage.
+    def _resolve_destination(self, destination, source_document):
+        """Validate a destination path and resolve its existing parent directory.
 
-        @param path,operation,destination,source_document: Source path, move/delete, full target, owner.
-        @param document: Optional legacy managed review to expose as an ordinary PDF file.
+        @param destination,source_document: Complete relative destination and optional linked owner.
+        @pre Project loaded. @post No filesystem writes occur.
+        @return (directory, name): Resolved parent Path and validated plain filename.
+        @throws ValueError,FileNotFoundError: Unsafe filename, traversal or missing parent folder.
+        """
+        if not isinstance(destination, str) or not destination or destination.endswith('/'):
+            raise ValueError('Choose a destination filename.')
+        parent, _, name = destination.rpartition('/')
+        _, directory = self.resolve(parent, source_document, directory=True)
+        if (not name.strip() or name != name.strip() or name.startswith('.') or '\\' in name
+                or name.casefold() in {'versions', 'originals', 'annotated', 'node_modules', '__pycache__'}
+                or any(ord(c) < 32 for c in name)):
+            raise ValueError('Choose a visible filename outside managed data.')
+        return directory, name
+
+    @staticmethod
+    def _next_copy_name(directory, original_name):
+        """Choose the next non-colliding sibling filename for a duplicated file.
+
+        @param directory,original_name: Existing target directory and source filename.
+        @pre directory is an authorized, readable directory.
+        @post No filesystem writes occur; comparison is case-insensitive.
+        @return str: Available sibling filename.
+        @throws OSError: Directory listing failed.
+        """
+        existing = {p.name.casefold() for p in directory.iterdir()}
+        dot = original_name.rfind('.')
+        stem, suffix = (original_name[:dot], original_name[dot:]) if dot > 0 else (original_name, '')
+        candidate = f'{stem} copy{suffix}'
+        index = 2
+        while candidate.casefold() in existing:
+            candidate = f'{stem} copy {index}{suffix}'
+            index += 1
+        return candidate
+
+    def _copy_file(self, source, directory, name):
+        """Atomically copy one regular file into directory without overwriting.
+
+        @param source,directory,name: Existing source file, target directory and plain filename.
+        @pre Caller validated source, directory and filename confinement.
+        @post Complete copy is published or no target file is created.
+        @return Path: Published destination path.
+        @throws ConflictError: Target name already exists (including case variants).
+        @throws OSError: Read, staging or publication failed.
+        """
+        if any(p.name.casefold() == name.casefold() for p in directory.iterdir()):
+            raise self.conflict('A file or folder with this name already exists.', [])
+        target = directory / name
+        fd, staged = tempfile.mkstemp(prefix='.duplicate-', dir=directory)
+        try:
+            with os.fdopen(fd, 'wb') as writer, source.open('rb') as reader:
+                shutil.copyfileobj(reader, writer)
+                writer.flush()
+                os.fsync(writer.fileno())
+            os.chmod(staged, (source.stat().st_mode & 0o777) | 0o600)
+            try:
+                os.link(staged, target)
+            except FileExistsError:
+                raise self.conflict('A file or folder with this name already exists.', [])
+        finally:
+            try:
+                os.unlink(staged)
+            except FileNotFoundError:
+                pass
+        return target
+
+    def change(self, path, operation, destination=None, source_document=None, document=None):
+        """Move/rename, duplicate a file or retain a deleted entry in private recovery storage.
+
+        @param path,operation,destination,source_document: Source path, move/delete/duplicate, target, owner.
+        @param document: Optional legacy managed review to expose, duplicate or delete.
         @pre HTTP authorization and project mutation lock held.
-        @post Move preserves contents; delete archives contents; collisions never overwrite.
+        @post Move preserves contents; duplicate creates an independent copy; delete archives contents;
+        collisions never overwrite.
         @return Operation and relative paths, plus recovery location for deletion.
-        @throws ValueError: Unsafe paths, recursive moves or linked entry-point changes.
+        @throws ValueError: Unsafe paths, recursive moves, directory duplication or linked entry-point changes.
         @throws ConflictError: Destination occupied or compilation active.
         @throws FileNotFoundError,OSError: Missing entries or filesystem failure.
         Related: Project.tree refreshes the explorer after this service completes.
         """
-        if operation not in ('move', 'delete'):
-            raise ValueError('Choose move or delete.')
+        if operation not in ('move', 'delete', 'duplicate'):
+            raise ValueError('Choose move, delete or duplicate.')
         if self.project.source_compile_lock.locked() or self.project.repository_lock.locked():
             raise self.conflict('Wait for compilation or repository synchronization to finish.', [])
         if document is not None:
             doc = self.project.doc(document)
             self.project.require_active(doc)
             if source_document is not None or path != doc['name'] or doc.get('project_file'):
-                raise ValueError('The PDF changed. Refresh the file tree before moving it.')
+                raise ValueError('The PDF changed. Refresh the file tree before changing it.')
             if operation == 'delete':
                 self.project.set_deleted(doc, True)
                 return {'operation': operation, 'path': path,
                         'recovery_path': str(self.project.path(doc, 'original'))}
+            if operation == 'duplicate':
+                source = self.project.path(doc, 'original')
+                if not source.is_file():
+                    raise FileNotFoundError('Review PDF no longer exists.')
+                if destination is None:
+                    directory = self.project.root
+                    name = self._next_copy_name(directory, doc['name'])
+                    destination = name
+                else:
+                    directory, name = self._resolve_destination(destination, None)
+                self._copy_file(source, directory, name)
+                return {'operation': operation, 'path': path, 'destination': destination}
             result = self.project.expose_pdf_file(doc, destination)
             return {'operation': operation, 'path': path, **result}
         root, source = self.resolve(path, source_document)
+        if operation == 'duplicate':
+            if not source.is_file():
+                raise ValueError('Only files can be duplicated.')
+            if destination is None:
+                directory = source.parent
+                name = self._next_copy_name(directory, source.name)
+                parent = path.rpartition('/')[0]
+                destination = f'{parent}/{name}' if parent else name
+            else:
+                directory, name = self._resolve_destination(destination, source_document)
+            self._copy_file(source, directory, name)
+            return {'operation': operation, 'path': path, 'destination': destination}
         # Linked roots and configured entry points must remain valid for the review tools.
         for doc in self.project.documents():
             cfg = self.project.drafts.config(doc)
@@ -124,14 +220,7 @@ class ProjectEntries:
             recovery = trash / (uuid.uuid4().hex + '-' + source.name)
             shutil.move(str(source), str(recovery))
             return {'operation': operation, 'path': path, 'recovery_path': str(recovery)}
-        if not isinstance(destination, str) or not destination or destination.endswith('/'):
-            raise ValueError('Choose a destination filename.')
-        parent, _, name = destination.rpartition('/')
-        _, directory = self.resolve(parent, source_document, directory=True)
-        if (not name.strip() or name != name.strip() or name.startswith('.') or '\\' in name
-                or name.casefold() in {'versions', 'originals', 'annotated', 'node_modules', '__pycache__'}
-                or any(ord(c) < 32 for c in name)):
-            raise ValueError('Choose a visible filename outside managed data.')
+        directory, name = self._resolve_destination(destination, source_document)
         target = directory / name
         if source == target:
             return {'operation': operation, 'path': path, 'destination': destination}

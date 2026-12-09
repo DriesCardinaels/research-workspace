@@ -184,3 +184,68 @@ class EntryManipulationTests(unittest.TestCase):
         with patch('research_workbench.application.entries.sys.platform', 'linux'), patch('research_workbench.application.entries.subprocess.run') as launch:
             self.assertEqual(self.request('POST', route, {'path': ''})[0], 400)
             launch.assert_not_called()
+
+    def test_duplicate_files_auto_naming_explicit_destination_and_errors(self):
+        """@pre Nested binary, extensionless and directory entries.
+        @post Files duplicate with exact bytes and case-safe naming; directories/collisions/escapes fail cleanly.
+        @return None. @throws AssertionError: Duplication or safety regression.
+        """
+        (self.folder / 'nested').mkdir()
+        (self.folder / 'nested/data.bin').write_bytes(b'\x00\xffcontents')
+        (self.folder / 'Makefile').write_text('all:\n\techo ok\n')
+        first = self.change('nested/data.bin', 'duplicate')
+        self.assertEqual(first, {'operation': 'duplicate', 'path': 'nested/data.bin', 'destination': 'nested/data copy.bin'})
+        self.assertEqual((self.folder / 'nested/data copy.bin').read_bytes(), b'\x00\xffcontents')
+        self.assertEqual((self.folder / 'nested/data.bin').read_bytes(), b'\x00\xffcontents')
+        (self.folder / 'nested/DATA COPY 2.BIN').write_bytes(b'existing')
+        second = self.change('nested/data.bin', 'duplicate')
+        self.assertEqual(second['destination'], 'nested/data copy 3.bin')
+        self.assertEqual((self.folder / 'nested/data copy 3.bin').read_bytes(), b'\x00\xffcontents')
+        self.assertEqual((self.folder / 'nested/DATA COPY 2.BIN').read_bytes(), b'existing')
+        no_ext = self.change('Makefile', 'duplicate')
+        self.assertEqual(no_ext['destination'], 'Makefile copy')
+        self.assertEqual((self.folder / 'Makefile copy').read_text(), 'all:\n\techo ok\n')
+        explicit = self.change('nested/data.bin', 'duplicate', destination='copied.bin')
+        self.assertEqual(explicit['destination'], 'copied.bin')
+        self.assertEqual((self.folder / 'copied.bin').read_bytes(), b'\x00\xffcontents')
+        self.change('nested/data.bin', 'duplicate', destination='COPIED.BIN', status=409)
+        self.change('nested', 'duplicate', status=400)
+        self.change('nested/data.bin', 'duplicate', destination='../escape.bin', status=400)
+        self.change('nested/data.bin', 'duplicate', destination='.hidden.bin', status=400)
+        self.change('nested/data.bin', 'duplicate', destination='absent/data.bin', status=404)
+        with patch('research_workbench.application.entries.shutil.copyfileobj', side_effect=OSError('disk full')):
+            self.change('nested/data.bin', 'duplicate', destination='failed.bin', status=500)
+        self.assertFalse((self.folder / 'failed.bin').exists())
+        self.assertFalse(any(p.name.startswith('.duplicate-') for p in self.folder.iterdir()))
+
+    def test_duplicate_legacy_pdf_preserves_review_and_creates_independent_file(self):
+        """@pre Archive-only managed review PDF.
+        @post Duplication creates a standalone PDF file while leaving review metadata untouched.
+        @return None. @throws AssertionError: Legacy PDF duplication regression.
+        """
+        from test_editor import sample_pdf
+        doc = self.project.import_pdf('book.pdf', sample_pdf())
+        before = self.project.index_path.read_bytes()
+        original = self.project.path(doc, 'original').read_bytes()
+        first = self.change('book.pdf', 'duplicate', document=doc['id'])
+        self.assertEqual(first, {'operation': 'duplicate', 'path': 'book.pdf', 'destination': 'book copy.pdf'})
+        self.assertEqual((self.folder / 'book copy.pdf').read_bytes(), original)
+        second = self.change('book.pdf', 'duplicate', document=doc['id'])
+        self.assertEqual(second['destination'], 'book copy 2.pdf')
+        self.change('book.pdf', 'duplicate', destination='book copy.pdf', document=doc['id'], status=409)
+        self.assertEqual(self.project.index_path.read_bytes(), before)
+
+    def test_duplicate_linked_source_allows_main_file(self):
+        """@pre Linked source with protected main.tex.
+        @post Main file can be duplicated without disturbing the linked entry point.
+        @return None. @throws AssertionError: Linked source duplication regression.
+        """
+        import test_standalone_latex as fixture
+        fixture.StandaloneLatexTests.git_source(self)
+        with patch.object(self.project.drafts, 'latexmk', side_effect=fixture.StandaloneLatexTests.build):
+            code, body = self.request('POST', '/api/projects/' + self.key + '/latex/compile', {'path': 'main.tex'})
+        self.assertEqual(code, 200, body)
+        doc = json.loads(body)['document']['id']
+        result = self.change('main.tex', 'duplicate', source_document=doc)
+        self.assertEqual(result['destination'], 'main copy.tex')
+        self.assertEqual((self.folder / 'main copy.tex').read_bytes(), (self.folder / 'main.tex').read_bytes())

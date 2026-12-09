@@ -480,14 +480,20 @@ function projectExplorer(){
       await flush();if(draftView?.unsaved)await draftView.saveAll();
       if(project?.id!==entry.project)throw new Error('The active project changed.');
       if(textView?.unsaved||draftView?.unsaved)throw new Error('Save pending edits before changing files.');
-      // Freeze/destroy source adapters before paths change so autosave cannot recreate old paths.
-      await leaveDeskFile();
-      if(project?.id!==entry.project)throw new Error('The active project changed.');
-      deskView='project';renderProjects();renderProjectOverview();
-      const result=await api(`/api/projects/${entry.project}/entries`,{method:'PATCH',body:JSON.stringify({path:entry.path,operation,destination:operation==='move'?destination:undefined,source_document:entry.owner,document:entry.document})});
-      try{localStorage.removeItem('pdf-editor.open:'+project.folder);}catch{}
-      await refresh();renderProjects();renderProjectOverview();
-      message(operation==='delete'?`Deleted “${entry.name}”. Recovery copy: ${result.recovery_path}`:`Moved “${entry.name}” to “${result.destination}”.`);
+      if(operation!=='duplicate'){
+        // Freeze/destroy source adapters before paths change so autosave cannot recreate old paths.
+        await leaveDeskFile();
+        if(project?.id!==entry.project)throw new Error('The active project changed.');
+        deskView='project';renderProjects();renderProjectOverview();
+      }
+      const result=await api(`/api/projects/${entry.project}/entries`,{method:'PATCH',body:JSON.stringify({path:entry.path,operation,destination:operation==='move'||operation==='duplicate'?destination:undefined,source_document:entry.owner,document:entry.document})});
+      if(operation!=='duplicate'){
+        try{localStorage.removeItem('pdf-editor.open:'+project.folder);}catch{}
+      }
+      await refresh();renderProjects();if(deskView==='project')renderProjectOverview();
+      message(operation==='delete'?`Deleted “${entry.name}”. Recovery copy: ${result.recovery_path}`:
+        operation==='duplicate'?`Duplicated “${entry.name}” to “${result.destination}”.`:
+        `Moved “${entry.name}” to “${result.destination}”.`);
     }
   });return explorerController;
 }

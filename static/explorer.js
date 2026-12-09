@@ -91,11 +91,12 @@ globalThis.ProjectExplorer = class ProjectExplorer {
     },provider,{
       createEntry:!!(entry.folder&&hooks.create),importEntries:!!(entry.folder&&hooks.import),
       revealEntry:!!hooks.reveal,changeEntry:!!(entry.path&&hooks.change),
+      duplicateEntry:!!(!entry.folder&&entry.path&&hooks.change),
     });
     const owner={get buildTarget(){return hooks.buildTarget?.(target);},
       compileTab:hooks.compile&&(()=>hooks.compile(target))};
     return {owner,target,dismiss,entryActions:{create:kind=>hooks.create(kind,entry),import:()=>hooks.import(entry),
-      reveal:()=>hooks.reveal(entry),edit:mode=>this.edit(entry,mode)},
+      reveal:()=>hooks.reveal(entry),duplicate:()=>this.change(entry,'duplicate'),edit:mode=>this.edit(entry,mode)},
       run:operation=>hooks.action(()=>{if(current())return operation();dismiss();})};
   }
   /** @param {object} entry Target. @param {number} x,y Viewport coordinates.
@@ -160,6 +161,7 @@ globalThis.ProjectExplorer = class ProjectExplorer {
     ['explorer.new-folder','New Folder…','createEntry',actions=>actions.create('directory')],
     ['explorer.import','Import Files…','importEntries',actions=>actions.import()],
     ['explorer.reveal','Show in Finder','revealEntry',actions=>actions.reveal()],
+    ['explorer.duplicate','Duplicate','duplicateEntry',actions=>actions.duplicate()],
     ['explorer.rename','Rename…','changeEntry',actions=>actions.edit('rename')],
     ['explorer.move','Move to Folder…','changeEntry',actions=>actions.edit('move')],
     ['file.copy-path','Copy Relative Path',null,(_actions,target)=>navigator.clipboard.writeText(target.relativePath)],

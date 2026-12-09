@@ -188,7 +188,7 @@ Project and file operations:
 - GET /api/file-types: supported formats and edit/preview capabilities.
 - GET P/text-file?path=...: standalone text; optional source_document for supported
   linked-root text types. PUT P/text-file: SHA-checked complete save.
-- POST P/entries: create file/directory; PATCH P/entries: rename, move or recoverably
+- POST P/entries: create file/directory; PATCH P/entries: rename, move, duplicate a file or recoverably
   trash a visible entry. For a legacy PDF tree node, also send its document ID in
   document and use its path. Its first move exposes a normal file and retains reviews.
   See API.md for operation/destination fields and constraints.

@@ -503,16 +503,22 @@ stores its per-file background in a Mermaid comment of the form
 
 ## Explorer entry manipulation
 
-`PATCH /api/projects/{id}/entries` accepts `path`, `operation` (`move` or
-`delete`), optional `destination` (the complete new relative path for moves),
-and optional `source_document` (the authorized linked source root). A legacy PDF
-tree node also supplies `document`; send that ID and its `path` for archive-only
-PDF actions. The first move or rename creates a normal project file, preserving
-review IDs, annotations, and immutable version originals. Uses the
-normal write token, origin checks and application mutation lock. Rename is a move
-within the same parent. A move returns `operation`, `path` and `destination`.
-Deletion returns `operation`, `path` and `recovery_path`; the entire entry is
-retained under `.research-workbench/trash/{unique-id}-{name}` rather than erased.
+`PATCH /api/projects/{id}/entries` accepts `path`, `operation` (`move`,
+`delete`, or `duplicate`), optional `destination` (the complete new relative path
+for moves, or an optional explicit target path for file duplication), and optional
+`source_document` (the authorized linked source root). A legacy PDF tree node also
+supplies `document`; send that ID and its `path` for archive-only PDF actions. The
+first move or rename creates a normal project file, preserving review IDs,
+annotations, and immutable version originals. Duplicating any file (including
+ordinary project files, linked source files, or legacy managed review PDFs)
+atomically writes an independent copy without modifying the original file or its
+review history; when `destination` is omitted, a unique sibling name such as
+`<stem> copy<ext>` or `<stem> copy 2<ext>` is chosen. Duplicating directories
+returns 400. Uses the normal write token, origin checks and application mutation
+lock. Rename is a move within the same parent. Move and duplicate return
+`operation`, `path` and `destination`. Deletion returns `operation`, `path` and
+`recovery_path`; the entire entry is retained under
+`.research-workbench/trash/{unique-id}-{name}` rather than erased.
 
 Missing entries/parents return 404, name collisions including case variants return
 409, and traversal, managed/hidden paths, symlinks, cycles and invalid bodies return
